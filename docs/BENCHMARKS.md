@@ -25,6 +25,8 @@ We evaluated **Meta-lang (`mela`)** against an unassisted baseline (`nomela`) ac
 
 ## 2. Benchmark 1: `SWE-bench Pro V2` (Multi-Language Real-World Issues)
 
+![SWE-bench Pro V2 Carbon Benchmark](assets/swebench_carbon.svg)
+
 Dataset: [`scaleapi/SWE-bench_Pro-os`](https://github.com/scaleapi/SWE-bench_Pro-os) (`benchmarks/swebench_pro_v2/manifest.json`), graded strictly against official `fail_to_pass` + `pass_to_pass` suites.
 
 ### 2.1 `Carbon` (`gemini-4-carbon-medium`) — Deep Reasoning Model
@@ -55,6 +57,8 @@ Dataset: [`scaleapi/SWE-bench_Pro-os`](https://github.com/scaleapi/SWE-bench_Pro
 ---
 
 ## 3. Benchmark 2: `encode/httpx` Controlled Task Matrix (`H1`–`H4`)
+
+![encode/httpx & Trace-Guided Tuning](assets/httpx_ab.svg)
 
 Pinned commit: `878f12fcc140c5f979ce19897d3f203c742b6ce7` (selective `httpx/_*.py` onboarding, `tests/` & `docs/` excluded via `.melaignore` so agents cannot leak test expectations during implementation).
 

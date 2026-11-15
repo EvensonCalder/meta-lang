@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420">
+<rect x="0.5" y="0.5" width="919" height="419" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+<text x="28" y="36" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#0f172a">SWE-bench Pro V2 — Baseline vs. Meta-lang (Carbon)</text>
+<text x="28" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">100% official test pass rate across all runs · Lower bars mean fewer tokens / faster localization</text>
+<rect x="646" y="24" width="12" height="12" rx="3" fill="#94a3b8"/>
+<text x="664" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Baseline (no mela)</text>
+<rect x="792" y="24" width="12" height="12" rx="3" fill="#0d9488"/>
+<text x="810" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">With mela</text>
+<rect x="24" y="76" width="426" height="318" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="42" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">A. Cumulative Cached Context Tokens (Millions)</text>
+<text x="42" y="119" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">Total across 3 repos: 29.78M → 19.21M (-10.57M tokens / -35.5%)</text>
+<text x="42" y="148" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">navidrome (Go + React)</text>
+<rect x="42" y="156" width="93.6" height="16" rx="4" fill="#94a3b8"/>
+<text x="142.6" y="168" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" fill="#64748b">5.65M</text>
+<rect x="42" y="177" width="49.2" height="16" rx="4" fill="#0d9488"/>
+<text x="98.2" y="189" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#0f172a">2.97M</text>
+<rect x="374.0" y="176.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="402.0" y="189.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-47.4%</text>
+<text x="42" y="230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">flipt (Go + Protobuf)</text>
+<rect x="42" y="238" width="153.1" height="16" rx="4" fill="#94a3b8"/>
+<text x="202.1" y="250" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" fill="#64748b">9.24M</text>
+<rect x="42" y="259" width="99.0" height="16" rx="4" fill="#0d9488"/>
+<text x="148.0" y="271" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#0f172a">5.98M</text>
+<rect x="374.0" y="258.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="402.0" y="271.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-35.3%</text>
+<text x="42" y="312" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">ansible (Python, 35k files)</text>
+<rect x="42" y="320" width="246.6" height="16" rx="4" fill="#94a3b8"/>
+<text x="295.6" y="332" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" fill="#64748b">14.89M</text>
+<rect x="42" y="341" width="170.0" height="16" rx="4" fill="#0d9488"/>
+<text x="219.0" y="353" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#0f172a">10.26M</text>
+<rect x="374.0" y="340.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="402.0" y="353.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-31.1%</text>
+<rect x="470" y="76" width="426" height="318" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="488" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">B. Steps Before First Code Edit (Cold-Start Speed)</text>
+<text x="488" y="119" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">Agent trajectory steps spent localizing root cause before editing</text>
+<text x="488" y="148" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">navidrome (Go + React) <tspan font-weight="400" fill="#64748b">(wall time -34.8%)</tspan></text>
+<rect x="488" y="156" width="85.0" height="16" rx="4" fill="#94a3b8"/>
+<text x="580.0" y="168" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" fill="#64748b">step 77</text>
+<rect x="488" y="177" width="74.0" height="16" rx="4" fill="#0d9488"/>
+<text x="569.0" y="189" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#0f172a">step 67</text>
+<rect x="820.0" y="176.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="848.0" y="189.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-13.0%</text>
+<text x="488" y="230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">flipt (Go + Protobuf) <tspan font-weight="400" fill="#64748b">(wall time -8.6%)</tspan></text>
+<rect x="488" y="238" width="100.5" height="16" rx="4" fill="#94a3b8"/>
+<text x="595.5" y="250" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" fill="#64748b">step 91</text>
+<rect x="488" y="259" width="79.5" height="16" rx="4" fill="#0d9488"/>
+<text x="574.5" y="271" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#0f172a">step 72</text>
+<rect x="820.0" y="258.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="848.0" y="271.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-20.9%</text>
+<text x="488" y="312" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">ansible (Python, 35k files) <tspan font-weight="400" fill="#64748b">(wall time -4.3%)</tspan></text>
+<rect x="488" y="320" width="240.7" height="16" rx="4" fill="#94a3b8"/>
+<text x="735.7" y="332" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" fill="#64748b">step 218</text>
+<rect x="488" y="341" width="128.1" height="16" rx="4" fill="#0d9488"/>
+<text x="623.1" y="353" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#0f172a">step 116</text>
+<rect x="820.0" y="340.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="848.0" y="353.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-46.8%</text>
+</svg>
