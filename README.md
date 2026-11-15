@@ -2,7 +2,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Spec](https://img.shields.io/badge/Spec-0.1-2563eb.svg)](docs/SPEC.md)
-[![CLI](https://img.shields.io/badge/CLI-v0.1.1-0f766e.svg)](CHANGELOG.md)
+[![CLI](https://img.shields.io/badge/CLI-v0.1.2-0f766e.svg)](CHANGELOG.md)
 
 **Meta-lang** is an AI-native, language-agnostic **code annotation specification and architecture context system** that helps AI coding agents and engineers preserve **design intent** and track **cross-module dependency contracts** directly inside ordinary source comments—paired with fast, near-zero-overhead companion tools (`mela` and `melao`) for deterministic verification and graph queries.
 

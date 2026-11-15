@@ -2,16 +2,24 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
-## [Unreleased]
-
-### Fixed
-- **Prompt Self-Truncation (`src/prompt.rs`)**: `mela prompt > .mela/prompt.md` previously truncated the file before `mela` read it, printing (and committing) an empty prompt. Empty or whitespace-only prompt files now fall back to the built-in rendered prompt, and the restored `.mela/prompt.md` files are regenerated.
-
-- **Benchmark Data Integrity (`docs/BENCHMARKS.md`)**: Several hand-copied table cells had drifted from the archived JSON telemetry (e.g. `H4` Carbon wall time, SWE-bench `read_file`/`rg` counts, official test counts, onboarding Scope counts). All per-run tables are now generated from `benchmarks/results/*.json`, regressions are reported next to wins, and `mela_strict_ok` is recorded for every cross-model `mela` run.
+## [0.1.2] - 2026-11-16
 
 ### Added
-- **`mela prompt --write [--bootstrap]`**: Regenerates `.mela/prompt.md` (or `.mela/bootstrap.md`) from `.mela/config.toml` in place, replacing error-prone shell redirection.
-- **`benchmarks/render_tables.py [--check]`**: Generates benchmark tables from archived telemetry and detects documentation drift (`make docs-check`, pre-push hook). `verify_httpx.py` now runs `mela check` automatically whenever the graded workspace contains `.mela/`.
+- **Pure-Rust Zero-Grammar Build Mode (`Cargo.toml`, `src/adapter/`)**: Added optional `treesitter` Cargo feature so `melao` can compile as a 100% pure-Rust binary (`cargo build --release --no-default-features --bin melao`) with zero C grammar dependencies while preserving 100% `ScopeHash` and stale-`@ref` parity with `mela`.
+- **Scope-Local Preflight Diagnostics in `hash --write` (`src/cli.rs`)**: `mela hash --write` now surfaces scope-local issues (`EmptyScopeIntent`, `MissingIntentSection`, `ScopeIntentTooLong`, `UnreferencedCall`, broken `@ref`/`@implements`/`@parent` targets) immediately alongside `[provisional: fix local issue(s) above first]` markers, eliminating 2-hop hash bounces.
+- **Inner & Top-Level AST Symbol Indexing (`src/adapter/treesitter.rs`, `src/cli.rs`)**: `mela search` now indexes inner symbols inside `@scope.file` files, TypeScript/JS `enum` and top-level/exported `const`/`let` declarations, Go package-level `const`/`var` declarations, and camelCase/snake_case identifier boundaries with exact `file:start-end` spans; `mela explain` is supported as an alias for `mela inspect`.
+- **`mela prompt --write [--bootstrap]` (`src/prompt.rs`, `src/cli.rs`)**: Regenerates `.mela/prompt.md` (or `.mela/bootstrap.md`) safely in place, guarding against shell redirection truncation (`mela prompt > .mela/prompt.md`).
+- **3-Arm Polyglot Benchmark & Differential Parity Audit (`benchmarks/`, `docs/BENCHMARKS.md`)**: Added 72-run 3-arm (`nomela` vs. `melao` vs. `mela`) benchmarks on `go-chi/chi` (Go) and `sindresorhus/ky` (TypeScript) across 7 model configurations, a 5-repository `mela`/`melao` differential parity & fault-injection recall audit (`benchmarks/governance_audit.py`), and automated table drift verification (`benchmarks/render_tables.py --check`).
+
+### Performance
+- **Single-Pass AST Parsing, Thread-Local Parser Pool & Parallel Indexing (`src/adapter/treesitter.rs`, `src/index.rs`)**: Eliminated triple Tree-sitter parses per file, pooled `Parser` instances via `thread_local!`, parallelized file scanning/indexing with `rayon`, skipped AST parsing on unannotated files during `check`/`graph`/`context`, and enabled thin LTO (`codegen-units = 1`) in release builds (`melao check --strict`: `12–26ms`; `mela check --strict`: `12–57ms`).
+
+### Fixed
+- **Non-Blocking `UnreferencedCall` Default Under `--strict` (`src/config.rs`, `src/cli.rs`, `docs/SPEC.md`)**: Documented and enforced Meta-lang's non-compiler philosophy (`docs/SPEC.md` §7): `--strict` fails only on deterministic errors (`E0xx` or explicit `unreferenced_call_severity = "error"`), keeping heuristic call hints non-blocking so false positives never pollute the architecture graph.
+- **Polyglot AST Call & Lexical Hardening (`src/scanner.rs`, `src/hash.rs`, `src/adapter/`, `src/validator.rs`, `src/graph.rs`)**:
+  - Supported Rust `Self::method()` / `<T as Trait>::method()` / macro token-tree calls, TypeScript `new Class()` / ES private `#method()` / optional chaining `?.`, and Go custom receiver names & grouped `type (...)` blocks.
+  - Hardened `zero`-mode multiline signatures, nested JS template-literal `${...}` masking, raw Rust/C strings, character literals `'\"'`/`'\''`, block-comment `@ref`/`@hash` normalization, and `sha256:pending` placeholder detection.
+  - Pruned hidden dot-directories at walk time (`depth > 0`) unless explicitly targeted, fixed `compute_top_roots` termination when external `ext:*` nodes coexist with `@implements` cycles, and hardened broken-pipe (`SIGPIPE`) handling across CLI outputs.
 
 ## [0.1.1] - 2026-11-15
 
