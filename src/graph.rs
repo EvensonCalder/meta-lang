@@ -1,5 +1,5 @@
 // @scope.file core.graph
-// @hash sha256:bf6bc876ecc78c15
+// @hash sha256:7e052bc07e29715d
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.index sha256:de734949f7b34011
@@ -60,6 +60,8 @@ pub struct SccGroup {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphData {
+    #[serde(default)]
+    pub root: String,
     pub project_name: String,
     pub focus: Option<String>,
     pub direction: NavDirection,
@@ -383,6 +385,7 @@ pub fn build_graph_data(
         .collect();
 
     GraphData {
+        root: index.root.display().to_string(),
         project_name: cfg.project.name.clone(),
         focus: focus.map(str::to_string),
         direction,

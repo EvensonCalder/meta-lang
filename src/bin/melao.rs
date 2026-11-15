@@ -1,6 +1,6 @@
 // @scope.file bin.melao
 // @hash sha256:569c593f7c5f94ad
-// @ref default cli.dispatch sha256:c824570fb944ba66
+// @ref default cli.dispatch sha256:dab085db2efe1115
 // Entrypoint binary for `melao` (`--zero` language-agnostic mode).
 
 use std::process::ExitCode;

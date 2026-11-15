@@ -1,12 +1,12 @@
 // @scope.file cli.dispatch
-// @hash sha256:c824570fb944ba66
+// @hash sha256:dab085db2efe1115
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.index sha256:de734949f7b34011
 // @ref default core.hash sha256:82f629547c921cc9
 // @ref default core.validator sha256:0780a3871ea9deee
-// @ref default core.graph sha256:bf6bc876ecc78c15
+// @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.prompt sha256:2ef3117dc9457feb
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`).
@@ -227,11 +227,11 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = GraphDirectionArg::Down)]
         direction: GraphDirectionArg,
 
-        /// Detail expansion level (`none`: IDs & hashes, `summary`: location + 1-line Intent + edge rationale, `full`: complete multi-line Intent)
+        /// Detail expansion level (`none`: IDs, `file:start-end` & hashes; `summary`: + 1-line Intent & rationale; `full`: + full Intent)
         #[arg(short = 'e', long, value_enum, default_value_t = GraphExpandArg::None)]
         expand: GraphExpandArg,
 
-        /// Shorthand for `--expand summary` (expand Scope location, 1-line Intent, and call rationale)
+        /// Shorthand for `--expand summary` (expand 1-line Scope Intent and `@ref` call rationale)
         #[arg(short = 'i', long)]
         intent: bool,
 

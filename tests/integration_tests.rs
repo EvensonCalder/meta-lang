@@ -709,6 +709,8 @@ fn graph_expand_modes_render_intent_and_edge_rationales() {
 
     let mut graph = build_graph_data(&idx, &cfg, None, 4, NavDirection::Down);
     let compact = format_graph_text(&graph);
+    assert!(compact.contains("Root:"));
+    assert!(compact.contains("@ src/api.py:7-17"));
     assert!(!compact.contains("intent:"));
 
     graph.expand = GraphExpand::Summary;

@@ -1,6 +1,6 @@
 // @scope.file render.text
-// @hash sha256:30909657f8bc67ae
-// @ref default core.graph sha256:bf6bc876ecc78c15
+// @hash sha256:bbc649455635ea41
+// @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.model sha256:d87ebfec75cd5120
 // @ref default core.validator sha256:0780a3871ea9deee
 // Terminal renderer for check diagnostics, compact context views, inspect, and trees.
@@ -385,6 +385,9 @@ pub fn format_graph_text_styled(graph: &GraphData, p: Painter) -> String {
         graph.max_depth,
         expand_note
     );
+    if !graph.root.is_empty() {
+        let _ = writeln!(out, "{} {}", p.dim("Root:"), graph.root);
+    }
 
     let node_map: HashMap<&str, &GraphNode> =
         graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
@@ -452,7 +455,7 @@ fn render_tree_node(
     node_id: &str,
     prefix: &str,
     is_last: bool,
-    via_edge: Option<(&str, bool, &str)>,
+    via_edge: Option<(&str, bool, &str, &str)>,
     graph: &GraphData,
     node_map: &HashMap<&str, &GraphNode>,
     active_path: &mut BTreeSet<String>,
@@ -469,10 +472,21 @@ fn render_tree_node(
         "├── "
     };
 
-    let (via_str, edge_reason) = match via_edge {
-        Some((rel, true, reason)) => (format!("{} -> ", p.red(&format!("{rel}:STALE"))), reason),
-        Some((rel, false, reason)) => (format!("{} -> ", p.dim(rel)), reason),
-        None => (String::new(), ""),
+    let (via_str, edge_reason, edge_loc) = match via_edge {
+        Some((rel, true, reason, loc)) => {
+            let at = if loc.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", p.dim(&format!("[at {loc}]")))
+            };
+            (
+                format!("{}{at} -> ", p.red(&format!("{rel}:STALE"))),
+                reason,
+                loc,
+            )
+        }
+        Some((rel, false, reason, loc)) => (format!("{} -> ", p.dim(rel)), reason, loc),
+        None => (String::new(), "", ""),
     };
 
     let Some(node) = node_map.get(node_id) else {
@@ -490,13 +504,9 @@ fn render_tree_node(
         "missing" => format!(" {}", p.red("[NO-HASH]")),
         _ => String::new(),
     };
-    let loc_tag = if graph.expand != GraphExpand::None {
-        match (&node.file, node.start_line, node.end_line) {
-            (Some(f), Some(s), Some(e)) => format!(" @ {} ", p.dim(&format!("{f}:{s}-{e}"))),
-            _ => " ".to_string(),
-        }
-    } else {
-        " ".to_string()
+    let loc_tag = match (&node.file, node.start_line, node.end_line) {
+        (Some(f), Some(s), Some(e)) => format!(" @ {} ", p.dim(&format!("{f}:{s}-{e}"))),
+        _ => " ".to_string(),
     };
 
     let styled_id = if node.is_external {
@@ -539,17 +549,27 @@ fn render_tree_node(
         );
         if graph.expand != GraphExpand::None && !edge_reason.trim().is_empty() {
             let flat = edge_reason.lines().collect::<Vec<_>>().join(" ");
-            let _ = writeln!(out, "{next_prefix}   {} {}", p.dim("reason:"), flat.trim());
+            let loc_note = if edge_loc.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", p.dim(&format!("({edge_loc})")))
+            };
+            let _ = writeln!(
+                out,
+                "{next_prefix}   {} {}{loc_note}",
+                p.dim("reason:"),
+                flat.trim()
+            );
         }
         return;
     }
 
-    let mut children_edges: Vec<(&str, &str, bool, &str)> = Vec::new();
+    let mut children_edges: Vec<(&str, &str, bool, &str, &str)> = Vec::new();
     if depth < graph.max_depth {
         for e in &graph.edges {
             match e.kind {
                 RelationKind::Contains if e.from == node_id => {
-                    children_edges.push((&e.to, "contains", e.stale, e.intent.as_str()));
+                    children_edges.push((&e.to, "contains", e.stale, e.intent.as_str(), ""));
                 }
                 RelationKind::Implements if e.to == node_id => {
                     let parent_also_implements = node_map
@@ -563,11 +583,23 @@ fn render_tree_node(
                             })
                         });
                     if !parent_also_implements {
-                        children_edges.push((&e.from, "realized-by", e.stale, e.intent.as_str()));
+                        children_edges.push((
+                            &e.from,
+                            "realized-by",
+                            e.stale,
+                            e.intent.as_str(),
+                            e.location.as_str(),
+                        ));
                     }
                 }
                 RelationKind::Depends if e.from == node_id => {
-                    children_edges.push((&e.to, "calls", e.stale, e.intent.as_str()));
+                    children_edges.push((
+                        &e.to,
+                        "calls",
+                        e.stale,
+                        e.intent.as_str(),
+                        e.location.as_str(),
+                    ));
                 }
                 _ => {}
             }
@@ -592,16 +624,23 @@ fn render_tree_node(
         };
 
         if !edge_reason.trim().is_empty() {
+            let loc_note = if edge_loc.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", p.dim(&format!("({edge_loc})")))
+            };
             match graph.expand {
                 GraphExpand::None => {}
                 GraphExpand::Summary => {
                     let flat = edge_reason.lines().next().unwrap_or("").trim();
-                    let _ = writeln!(out, "{detail_rail}{} {flat}", p.dim("reason:"));
+                    let _ = writeln!(out, "{detail_rail}{} {flat}{loc_note}", p.dim("reason:"));
                 }
                 GraphExpand::Full => {
                     for (li, line) in edge_reason.lines().enumerate() {
                         let tag = if li == 0 { "reason:" } else { "       " };
-                        let _ = writeln!(out, "{detail_rail}{} {}", p.dim(tag), line.trim());
+                        let suffix = if li == 0 { loc_note.as_str() } else { "" };
+                        let _ =
+                            writeln!(out, "{detail_rail}{} {}{suffix}", p.dim(tag), line.trim());
                     }
                 }
             }
@@ -623,20 +662,20 @@ fn render_tree_node(
         }
     }
 
+    expanded_globally.insert(node_id.to_string());
     if depth >= graph.max_depth {
         return;
     }
 
-    expanded_globally.insert(node_id.to_string());
     active_path.insert(node_id.to_string());
 
-    for (i, (target_id, rel, stale, reason)) in children_edges.iter().enumerate() {
+    for (i, (target_id, rel, stale, reason, loc)) in children_edges.iter().enumerate() {
         let last = i + 1 == children_edges.len();
         render_tree_node(
             target_id,
             &next_prefix,
             last,
-            Some((rel, *stale, reason)),
+            Some((rel, *stale, reason, loc)),
             graph,
             node_map,
             active_path,

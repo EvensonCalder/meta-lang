@@ -1,6 +1,6 @@
 // @scope.file render.mermaid
-// @hash sha256:36f211602db33d9e
-// @ref default core.graph sha256:bf6bc876ecc78c15
+// @hash sha256:0d9e2cb485bcd5ed
+// @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.model sha256:d87ebfec75cd5120
 // Exports graph topologies to Mermaid, Graphviz DOT, and Markdown architecture atlases.
 
@@ -136,13 +136,15 @@ fn emit_mermaid_node(out: &mut String, indent: &str, n: &GraphNode, expand: Grap
     let mut label = if n.is_external {
         escape_mermaid(&n.id)
     } else {
-        format!("{} ({})", escape_mermaid(&n.id), escape_mermaid(&n.kind))
+        let base = format!("{} ({})", escape_mermaid(&n.id), escape_mermaid(&n.kind));
+        if let (Some(f), Some(s), Some(e)) = (&n.file, n.start_line, n.end_line) {
+            format!("{base}\n{}:{s}-{e}", escape_mermaid(f))
+        } else {
+            base
+        }
     };
 
     if expand != GraphExpand::None && !n.is_external {
-        if let (Some(f), Some(s), Some(e)) = (&n.file, n.start_line, n.end_line) {
-            label.push_str(&format!("\n{}:{s}-{e}", escape_mermaid(f)));
-        }
         let intent_text = match expand {
             GraphExpand::None => String::new(),
             GraphExpand::Summary => summarize_intent(&n.intent, 68),
