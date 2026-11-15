@@ -1,0 +1,372 @@
+use std::fs;
+use tempfile::TempDir;
+
+use meta_lang::config::{MelaConfig, RequireFnScope};
+use meta_lang::graph::{NavDirection, build_context_view, build_graph_data, build_inspect_view};
+use meta_lang::hash::rewrite_scope_hashes_in_source;
+use meta_lang::index::ProjectIndex;
+use meta_lang::model::DiagnosticCode;
+use meta_lang::render::html::format_html;
+use meta_lang::validator::validate_project;
+
+fn write_all_scope_hashes(root: &std::path::Path, cfg: &MelaConfig) {
+    let index = ProjectIndex::build(root, &[], cfg).unwrap();
+    let mut by_file: std::collections::BTreeMap<String, Vec<&meta_lang::model::Scope>> =
+        std::collections::BTreeMap::new();
+    for s in index.scopes.values() {
+        by_file.entry(s.span.file.clone()).or_default().push(s);
+    }
+    for (rel, scopes) in by_file {
+        let p = root.join(rel);
+        let src = fs::read_to_string(&p).unwrap();
+        let (updated, count) = rewrite_scope_hashes_in_source(&src, &scopes);
+        if count > 0 {
+            fs::write(&p, updated).unwrap();
+        }
+    }
+}
+
+#[test]
+fn end_to_end_chain_propagation_without_cascade() {
+    // Tests Section 5.5: A -> B -> C
+    // 1. C changes -> B's ref to C becomes stale, A's ref to B stays valid.
+    // 2. B updates ONLY its Reference Hash to C -> B's own ScopeHash does NOT change, so A stays valid!
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let cfg = MelaConfig::default();
+
+    fs::write(
+        root.join("c.py"),
+        r#"# @scope c.compute
+# Low-level checksum helper.
+def compute(data: str) -> int:
+    return len(data)
+"#,
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx1 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let c_hash_v1 = idx1.scopes["c.compute"].computed_hash.clone();
+
+    fs::write(
+        root.join("b.py"),
+        format!(
+            r#"# @scope b.process
+# Transform payload and verify checksum.
+def process(payload: str) -> int:
+    # @ref default c.compute {c_hash_v1}
+    return compute(payload)
+"#
+        ),
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx2 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let b_hash_v1 = idx2.scopes["b.process"].computed_hash.clone();
+
+    fs::write(
+        root.join("a.py"),
+        format!(
+            r#"# @scope a.handler
+# Entry-point request handler.
+def handler(req: str) -> int:
+    # @ref b.process {b_hash_v1}
+    # Delegate payload validation to processing layer.
+    return process(req)
+"#
+        ),
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx3 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep_clean = validate_project(&idx3, &cfg, false);
+    assert!(
+        rep_clean.valid,
+        "initial A->B->C should be valid: {rep_clean:?}"
+    );
+
+    // Modify C's implementation and update C's own ScopeHash
+    fs::write(
+        root.join("c.py"),
+        r#"# @scope c.compute
+# Low-level checksum helper using weighted sum.
+def compute(data: str) -> int:
+    return sum(ord(ch) for ch in data)
+"#,
+    )
+    .unwrap();
+    write_all_scope_hashes(root, &cfg);
+
+    let idx4 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let c_hash_v2 = idx4.scopes["c.compute"].computed_hash.clone();
+    assert_ne!(c_hash_v1, c_hash_v2);
+
+    let rep_stale = validate_project(&idx4, &cfg, false);
+    assert!(!rep_stale.valid);
+    assert_eq!(rep_stale.error_count, 1);
+    assert_eq!(rep_stale.diagnostics[0].code, DiagnosticCode::RefHashStale);
+    assert_eq!(
+        rep_stale.diagnostics[0].scope_id.as_deref(),
+        Some("b.process")
+    );
+
+    // AI updates ONLY the Reference Hash in B (from c_hash_v1 -> c_hash_v2), without touching B's code/intent
+    let b_src = fs::read_to_string(root.join("b.py")).unwrap();
+    fs::write(root.join("b.py"), b_src.replace(&c_hash_v1, &c_hash_v2)).unwrap();
+
+    let idx5 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert_eq!(
+        idx5.scopes["b.process"].computed_hash, b_hash_v1,
+        "B's ScopeHash must NOT change when only its Reference Hash to C changed"
+    );
+    let rep_converged = validate_project(&idx5, &cfg, false);
+    assert!(
+        rep_converged.valid,
+        "Project must be completely valid without touching A: {rep_converged:?}"
+    );
+}
+
+#[test]
+fn cyclic_dependencies_converge_and_form_scc() {
+    // Tests Section 5.6 & 7.4: Mutual recursion A <-> B
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let cfg = MelaConfig::default();
+
+    fs::write(
+        root.join("cycle.rs"),
+        r#"// @scope cycle.ping
+// Mutual recursion step ping.
+pub fn ping(n: u32) -> u32 {
+    if n == 0 { return 0; }
+    // @ref default cycle.pong <reference>
+    pong(n - 1)
+}
+
+// @scope cycle.pong
+// Mutual recursion step pong.
+pub fn pong(n: u32) -> u32 {
+    if n == 0 { return 1; }
+    // @ref default cycle.ping <reference>
+    ping(n - 1)
+}
+"#,
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx1 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let h_ping = idx1.scopes["cycle.ping"].computed_hash.clone();
+    let h_pong = idx1.scopes["cycle.pong"].computed_hash.clone();
+
+    // Fill in each other's Reference Hashes
+    let src = fs::read_to_string(root.join("cycle.rs")).unwrap();
+    let filled = src
+        .replacen("<reference>", &h_pong, 1)
+        .replacen("<reference>", &h_ping, 1);
+    fs::write(root.join("cycle.rs"), filled).unwrap();
+
+    let idx2 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let report = validate_project(&idx2, &cfg, false);
+    assert!(
+        report.valid,
+        "mutual recursion must converge cleanly: {report:?}"
+    );
+
+    let graph = build_graph_data(&idx2, &cfg, None, 4, NavDirection::Both);
+    assert_eq!(graph.scc_groups.len(), 1);
+    assert_eq!(
+        graph.scc_groups[0].members,
+        vec!["cycle.ping".to_string(), "cycle.pong".to_string()]
+    );
+
+    let html = format_html(&graph).unwrap();
+    assert!(html.contains("cycle.ping"));
+    assert!(html.contains("SCC"));
+}
+
+#[test]
+fn detects_unreferenced_ast_calls_and_external_dep_mismatch() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let mut cfg = MelaConfig::default();
+    cfg.scope.require_fn_scope = RequireFnScope::Public;
+
+    fs::write(root.join("requirements.txt"), "pyjwt==2.9.0\n").unwrap();
+    fs::write(
+        root.join("app.py"),
+        r#"# @scope auth.verify
+# Verify JWT signature.
+def verify(tok: str) -> bool:
+    # @ref default pyjwt@1.0.0
+    return len(tok) > 0
+
+# @scope api.endpoint
+# Public endpoint calling verify without @ref.
+def endpoint(tok: str) -> bool:
+    return verify(tok)
+
+def missing_scope_public_fn():
+    return 42
+"#,
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, false);
+
+    assert!(!rep.valid);
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::UnreferencedCall),
+        "expected UnreferencedCall diagnostic: {rep:?}"
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ExternalDepMismatch),
+        "expected ExternalDepMismatch for pyjwt@1.0.0 vs 2.9.0: {rep:?}"
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::MissingFnScope),
+        "expected MissingFnScope for unannotated public function: {rep:?}"
+    );
+}
+
+#[test]
+fn markdown_spec_and_context_navigation_work_bidirectionally() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let cfg = MelaConfig::default();
+
+    fs::write(
+        root.join("DESIGN.md"),
+        r#"<!-- @scope.begin spec.storage kind=spec -->
+## Storage Durability Specification
+All writes must be persisted atomically via temp-file rename.
+<!-- @scope.end -->
+"#,
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx1 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let spec_hash = idx1.scopes["spec.storage"].computed_hash.clone();
+
+    fs::write(
+        root.join("store.go"),
+        format!(
+            r#"package store
+
+// @scope storage.write
+// @implements spec.storage {spec_hash}
+// Write bytes to temp file and rename atomically.
+func WriteAtomic(path string, data []byte) error {{
+    return nil
+}}
+"#
+        ),
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx2 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx2, &cfg, false);
+    assert!(rep.valid, "spec + Go implementation should pass: {rep:?}");
+
+    // Top-down context from spec.storage reaches storage.write
+    let ctx_down = build_context_view(&idx2, &cfg, Some("spec.storage"), 2, false, None);
+    assert!(ctx_down.items.iter().any(|i| i.id == "storage.write"));
+
+    // Reverse context from storage.write reaches spec.storage
+    let ctx_up = build_context_view(&idx2, &cfg, Some("storage.write"), 2, true, None);
+    assert!(ctx_up.items.iter().any(|i| i.id == "spec.storage"));
+
+    // Inspect view
+    let inspect = build_inspect_view(&idx2, "spec.storage").unwrap();
+    assert_eq!(inspect.implemented_by, vec!["storage.write".to_string()]);
+}
+
+#[test]
+fn zero_mode_and_token_budget_and_typescript_adapter() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    // 1. Test TypeScript adapter in auto mode
+    let cfg_auto = MelaConfig::default();
+    fs::write(
+        root.join("client.ts"),
+        r#"// @scope client.fetchUser
+// Fetch user JSON from API endpoint.
+export async function fetchUser(id: string): Promise<string> {
+    return id;
+}
+
+// @scope client.renderProfile
+// Render user profile view.
+export async function renderProfile(id: string): Promise<string> {
+    // @ref default client.fetchUser <reference>
+    return await fetchUser(id);
+}
+"#,
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg_auto);
+    let idx1 = ProjectIndex::build(root, &[], &cfg_auto).unwrap();
+    let fetch_hash = idx1.scopes["client.fetchUser"].computed_hash.clone();
+    let ts_src = fs::read_to_string(root.join("client.ts")).unwrap();
+    fs::write(
+        root.join("client.ts"),
+        ts_src.replace("<reference>", &fetch_hash),
+    )
+    .unwrap();
+
+    let idx2 = ProjectIndex::build(root, &[], &cfg_auto).unwrap();
+    assert!(validate_project(&idx2, &cfg_auto, false).valid);
+
+    // 2. Test zero mode (`melao`) on an arbitrary SQL/Lua-style `--` comment file
+    let cfg_zero = MelaConfig::load_from_root(root, true).unwrap();
+    fs::write(
+        root.join("schema.sql"),
+        r#"-- @scope.begin db.users_table kind=schema
+-- Core users table storing normalized account identities.
+CREATE TABLE users (
+    id TEXT PRIMARY KEY
+);
+-- @scope.end db.users_table
+"#,
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg_zero);
+    let idx_zero = ProjectIndex::build(root, &[], &cfg_zero).unwrap();
+    assert!(idx_zero.scopes.contains_key("db.users_table"));
+    assert!(validate_project(&idx_zero, &cfg_zero, false).valid);
+
+    // 3. Test strict token budget truncation on context query
+    let ctx_tight = build_context_view(&idx_zero, &cfg_zero, None, 3, false, Some(60));
+    assert!(!ctx_tight.items.is_empty());
+    assert!(ctx_tight.omitted_scopes >= 1);
+}
+
+#[test]
+fn example_auth_service_passes_validation() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("auth_service");
+    let cfg = MelaConfig::load_from_root(&root, false).unwrap();
+    let idx = ProjectIndex::build(&root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, false);
+    assert!(
+        rep.valid,
+        "bundled examples/auth_service must pass mela check: {rep:?}"
+    );
+}
