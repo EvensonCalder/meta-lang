@@ -1,5 +1,5 @@
 // @scope.file cli.dispatch
-// @hash sha256:6f141734b0fde48c
+// @hash sha256:4b169c29b2e2e2a2
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
@@ -2151,14 +2151,20 @@ fn cmd_hash(root: &Path, cfg: &MelaConfig, args: HashArgs<'_>) -> Result<()> {
                         p.dim(&hint_suffix)
                     );
                 }
+                let provisional_note = if e.local_issues.is_empty() {
+                    ""
+                } else {
+                    " [provisional: fix local issue(s) above first]"
+                };
                 for sc in &e.stale_callers {
                     outln!(
-                        "             {} stale reference in `{}` @ {} (has {}, target is now {})",
+                        "             {} stale reference in `{}` @ {} (has {}, target is now {}{})",
                         p.yellow("!"),
                         sc.caller,
                         sc.location,
                         sc.declared_version.as_deref().unwrap_or("<missing>"),
-                        e.computed_hash
+                        e.computed_hash,
+                        p.yellow(provisional_note)
                     );
                     if let Some(raw_line) = &sc.source_line {
                         let ln_label = sc
