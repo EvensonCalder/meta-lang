@@ -1,5 +1,5 @@
 // @scope.file cli.dispatch
-// @hash sha256:265603b326e306a0
+// @hash sha256:03743ea208ae7d20
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:878dc45e40321814
@@ -20,6 +20,8 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use ignore::WalkBuilder;
 use serde::Serialize;
 
 use crate::config::{AdapterMode, CONFIG_FILE, MELA_DIR, MelaConfig, PROMPT_FILE};
@@ -27,8 +29,8 @@ use crate::graph::{
     GraphExpand, NavDirection, build_context_view, build_graph_data, build_inspect_view,
 };
 use crate::hash::rewrite_scope_hashes_in_source_with_prefix;
-use crate::index::ProjectIndex;
-use crate::model::{BoundaryStyle, RelationKind, Scope};
+use crate::index::{ProjectIndex, to_rel_slash_path};
+use crate::model::{BoundaryStyle, RelationKind, Scope, Severity};
 use crate::prompt::{
     BOOTSTRAP_FILE, load_or_render_prompt, prompt_path, render_bootstrap_prompt, render_prompt,
     render_prompt_kind,
@@ -40,8 +42,32 @@ use crate::render::{
         format_inspect_styled,
     },
 };
-use crate::validator::validate_project;
+use crate::validator::{CheckReport, validate_project};
 use crate::{CLI_VERSION, LONG_VERSION};
+
+// Stdout writers that stop silently on a closed pipe (e.g. `| head`) instead of panicking.
+macro_rules! out {
+    ($($arg:tt)*) => {
+        write_stdout(format_args!($($arg)*))?
+    };
+}
+
+macro_rules! outln {
+    () => {
+        write_stdout(format_args!("\n"))?
+    };
+    ($($arg:tt)*) => {
+        write_stdout(format_args!("{}\n", format_args!($($arg)*)))?
+    };
+}
+
+fn write_stdout(args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+    use std::io::Write;
+    match std::io::stdout().lock().write_fmt(args) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -78,7 +104,9 @@ impl ColorChoice {
             ColorChoice::Always => true,
             ColorChoice::Never => false,
             ColorChoice::Auto => {
-                std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none()
+                std::io::stdout().is_terminal()
+                    && env::var_os("NO_COLOR").is_none()
+                    && env::var_os("TERM").is_none_or(|t| t != "dumb")
             }
         };
         Painter::new(enabled)
@@ -197,7 +225,11 @@ pub enum Commands {
         /// Optional starting Scope ID (defaults to top-level project specs/modules)
         scope: Option<String>,
 
-        /// Traversal depth
+        /// Starting Scope ID (same as the positional `SCOPE`)
+        #[arg(long, value_name = "SCOPE", conflicts_with = "scope")]
+        focus: Option<String>,
+
+        /// Traversal depth [default: 2 for the project overview, `[graph] default_depth` for a Scope]
         #[arg(short, long)]
         depth: Option<usize>,
 
@@ -205,7 +237,7 @@ pub enum Commands {
         #[arg(short, long)]
         reverse: bool,
 
-        /// Approximate token budget cap
+        /// Approximate token budget cap; `0` disables the cap [default: 1800 for the overview, 3000 for a Scope]
         #[arg(long)]
         tokens: Option<usize>,
 
@@ -216,11 +248,14 @@ pub enum Commands {
 
     /// Generate architecture & dependency graphs (text, json, mermaid, dot, or markdown atlas)
     Graph {
+        /// Focus on a specific Scope subgraph (same as `--focus`)
+        scope: Option<String>,
+
         /// Focus on a specific Scope subgraph
-        #[arg(long)]
+        #[arg(long, value_name = "SCOPE", conflicts_with = "scope")]
         focus: Option<String>,
 
-        /// Traversal depth
+        /// Traversal depth [default: `[graph] default_depth` in `.mela/config.toml`]
         #[arg(short, long)]
         depth: Option<usize>,
 
@@ -339,7 +374,7 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             ignore,
             force,
         } => {
-            let root = cli.root.unwrap_or(cwd);
+            let root = prepare_init_root(cli.root, &cwd)?;
             cmd_init(
                 &root,
                 InitArgs {
@@ -360,9 +395,17 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             all_symbols,
             format,
         } => {
-            let root = resolve_root(cli.root, &cwd);
+            let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
-            cmd_status(&root, &cfg, untracked, all_symbols, format, painter)?;
+            cmd_status(
+                &root,
+                &cfg,
+                untracked,
+                all_symbols,
+                format,
+                painter,
+                bin_name,
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Check {
@@ -370,14 +413,25 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             format,
             strict,
         } => {
-            let root = resolve_root(cli.root, &cwd);
+            let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
-            let index = ProjectIndex::build(&root, &paths, &cfg)?;
-            let report = validate_project(&index, &cfg, strict);
+            let selected = resolve_check_paths(&root, &cwd, &paths)?;
+            let index = ProjectIndex::build(&root, &[], &cfg)?;
+            let mut report = validate_project(&index, &cfg, strict);
+            if !selected.is_empty() {
+                let subset = ProjectIndex::build(&root, &selected, &cfg)?;
+                restrict_report_to_paths(
+                    &mut report,
+                    &index,
+                    &root,
+                    &selected,
+                    subset.scanned_files,
+                );
+            }
 
             match format {
-                BasicFormat::Text => print!("{}", format_check_report_styled(&report, painter)),
-                BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                BasicFormat::Text => out!("{}", format_check_report_styled(&report, painter)),
+                BasicFormat::Json => outln!("{}", serde_json::to_string_pretty(&report)?),
             }
 
             if report.valid {
@@ -392,40 +446,25 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             all,
             format,
         } => {
-            let root = resolve_root(cli.root, &cwd);
+            let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             cmd_hash(&root, &cfg, &scopes, write, all, format, painter)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Search { terms, any, format } => {
-            let root = resolve_root(cli.root, &cwd);
+            let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             cmd_search(&root, &cfg, &terms, any, format, painter)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Inspect { scopes, format } => {
-            let root = resolve_root(cli.root, &cwd);
+            let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             let index = ProjectIndex::build(&root, &[], &cfg)?;
             let mut views = Vec::new();
             for s in &scopes {
                 let Some(view) = build_inspect_view(&index, s) else {
-                    let s_low = s.to_ascii_lowercase();
-                    let hints: Vec<&str> = index
-                        .scopes
-                        .keys()
-                        .filter(|k| k.to_ascii_lowercase().contains(&s_low))
-                        .take(6)
-                        .map(String::as_str)
-                        .collect();
-                    if hints.is_empty() {
-                        bail!("scope `{s}` not found in project");
-                    } else {
-                        bail!(
-                            "scope `{s}` not found in project (matching scopes: {})",
-                            hints.join(", ")
-                        );
-                    }
+                    return Err(scope_not_found(&index, s));
                 };
                 views.push(view);
             }
@@ -433,16 +472,16 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                 BasicFormat::Text => {
                     for (i, v) in views.iter().enumerate() {
                         if i > 0 {
-                            println!("{}", "-".repeat(60));
+                            outln!("{}", "-".repeat(60));
                         }
-                        print!("{}", format_inspect_styled(v, painter));
+                        out!("{}", format_inspect_styled(v, painter));
                     }
                 }
                 BasicFormat::Json => {
                     if views.len() == 1 {
-                        println!("{}", serde_json::to_string_pretty(&views[0])?);
+                        outln!("{}", serde_json::to_string_pretty(&views[0])?);
                     } else {
-                        println!("{}", serde_json::to_string_pretty(&views)?);
+                        outln!("{}", serde_json::to_string_pretty(&views)?);
                     }
                 }
             }
@@ -450,12 +489,14 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
         }
         Commands::Context {
             scope,
+            focus,
             depth,
             reverse,
             tokens,
             format,
         } => {
-            let root = resolve_root(cli.root, &cwd);
+            let scope = scope.or(focus);
+            let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             let index = ProjectIndex::build(&root, &[], &cfg)?;
             let effective_depth = depth.unwrap_or_else(|| {
@@ -479,19 +520,25 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                 reverse,
                 effective_tokens,
             );
+            if let Some(s) = scope.as_deref()
+                && view.items.is_empty()
+            {
+                return Err(scope_not_found(&index, s));
+            }
             match format {
-                ContextFormat::Text => print!("{}", format_context_styled(&view, false, painter)),
+                ContextFormat::Text => out!("{}", format_context_styled(&view, false, painter)),
                 ContextFormat::Markdown => {
-                    print!(
+                    out!(
                         "{}",
                         format_context_styled(&view, true, Painter::new(false))
                     )
                 }
-                ContextFormat::Json => println!("{}", serde_json::to_string_pretty(&view)?),
+                ContextFormat::Json => outln!("{}", serde_json::to_string_pretty(&view)?),
             }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Graph {
+            scope,
             focus,
             depth,
             direction,
@@ -500,7 +547,8 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             format,
             output,
         } => {
-            let root = resolve_root(cli.root, &cwd);
+            let focus = scope.or(focus);
+            let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             let index = ProjectIndex::build(&root, &[], &cfg)?;
             let effective_depth = depth.unwrap_or(cfg.graph.default_depth);
@@ -523,20 +571,35 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             } else {
                 expand.into()
             };
+            if let Some(f) = focus.as_deref()
+                && graph.nodes.is_empty()
+            {
+                return Err(scope_not_found(&index, f));
+            }
 
-            let resolved_fmt = format.unwrap_or_else(|| {
-                if let Some(out_path) = &output {
-                    match out_path.extension().and_then(|s| s.to_str()) {
+            let resolved_fmt = match (format, &output) {
+                (Some(fmt), _) => fmt,
+                (None, Some(out_path)) => {
+                    let ext = out_path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_ascii_lowercase);
+                    match ext.as_deref() {
                         Some("json") => GraphFormat::Json,
                         Some("mmd" | "mermaid") => GraphFormat::Mermaid,
                         Some("dot" | "gv") => GraphFormat::Dot,
                         Some("md" | "markdown") => GraphFormat::Markdown,
-                        _ => GraphFormat::Text,
+                        None | Some("txt" | "text") => GraphFormat::Text,
+                        Some(other) => {
+                            eprintln!(
+                                "warning: unrecognized output extension `.{other}`; writing text format (pass `--format text|json|mermaid|dot|markdown` to choose explicitly)"
+                            );
+                            GraphFormat::Text
+                        }
                     }
-                } else {
-                    GraphFormat::Text
                 }
-            });
+                (None, None) => GraphFormat::Text,
+            };
 
             let text_painter = if output.is_some() {
                 Painter::new(false)
@@ -556,17 +619,19 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                 if let Some(parent) = out_path.parent()
                     && !parent.as_os_str().is_empty()
                 {
-                    fs::create_dir_all(parent)?;
+                    fs::create_dir_all(parent)
+                        .with_context(|| format!("failed to create {}", parent.display()))?;
                 }
-                fs::write(&out_path, rendered)?;
-                println!("Wrote graph ({resolved_fmt:?}) to {}", out_path.display());
+                fs::write(&out_path, rendered)
+                    .with_context(|| format!("failed to write graph to {}", out_path.display()))?;
+                outln!("Wrote graph ({resolved_fmt:?}) to {}", out_path.display());
             } else {
-                print!("{rendered}");
+                out!("{rendered}");
             }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Prompt { bootstrap, write } => {
-            let root = resolve_root(cli.root, &cwd);
+            let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             if write {
                 let path = prompt_path(&root, &cfg, bootstrap);
@@ -575,7 +640,7 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                 }
                 fs::write(&path, render_prompt_kind(&cfg, bin_name, bootstrap))?;
                 let shown = path.strip_prefix(&root).unwrap_or(&path);
-                println!(
+                outln!(
                     "Wrote {} prompt to {}",
                     if bootstrap { "bootstrap" } else { "workflow" },
                     shown.display()
@@ -583,17 +648,226 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             let prompt = load_or_render_prompt(&root, &cfg, bin_name, bootstrap)?;
-            print!("{prompt}");
+            out!("{prompt}");
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-fn resolve_root(explicit_root: Option<PathBuf>, cwd: &Path) -> PathBuf {
+fn resolve_root(explicit_root: Option<PathBuf>, cwd: &Path) -> Result<PathBuf> {
     match explicit_root {
-        Some(p) if p.is_absolute() => p,
-        Some(p) => cwd.join(p),
-        None => MelaConfig::find_project_root(cwd),
+        Some(p) => {
+            let abs = if p.is_absolute() {
+                p.clone()
+            } else {
+                cwd.join(&p)
+            };
+            if !abs.exists() {
+                bail!("project root `{}` does not exist", p.display());
+            }
+            if !abs.is_dir() {
+                bail!("project root `{}` is not a directory", p.display());
+            }
+            canonical_path(&abs)
+        }
+        None => canonical_path(&MelaConfig::find_project_root(cwd)),
+    }
+}
+
+fn prepare_init_root(explicit_root: Option<PathBuf>, cwd: &Path) -> Result<PathBuf> {
+    let p = explicit_root.unwrap_or_else(|| cwd.to_path_buf());
+    let abs = if p.is_absolute() {
+        p.clone()
+    } else {
+        cwd.join(&p)
+    };
+    if abs.exists() && !abs.is_dir() {
+        bail!("project root `{}` is not a directory", p.display());
+    }
+    fs::create_dir_all(&abs).with_context(|| format!("failed to create {}", abs.display()))?;
+    canonical_path(&abs)
+}
+
+fn canonical_path(p: &Path) -> Result<PathBuf> {
+    let canonical =
+        fs::canonicalize(p).with_context(|| format!("failed to resolve `{}`", p.display()))?;
+    Ok(strip_verbatim_prefix(canonical))
+}
+
+// Windows `canonicalize` yields `\\?\C:\...`; keep the conventional drive form for display.
+#[cfg(windows)]
+fn strip_verbatim_prefix(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+#[cfg(not(windows))]
+fn strip_verbatim_prefix(p: PathBuf) -> PathBuf {
+    p
+}
+
+/// Resolves `check` path arguments cwd-first (like git), then root-relative; rejects missing/outside paths.
+fn resolve_check_paths(root: &Path, cwd: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for p in paths {
+        let candidate = if p.is_absolute() {
+            p.clone()
+        } else if cwd.join(p).exists() {
+            cwd.join(p)
+        } else {
+            root.join(p)
+        };
+        if !candidate.exists() {
+            bail!("path `{}` does not exist", p.display());
+        }
+        let abs = canonical_path(&candidate)?;
+        if !abs.starts_with(root) {
+            bail!(
+                "path `{}` is outside the project root {}",
+                p.display(),
+                root.display()
+            );
+        }
+        out.push(abs);
+    }
+    Ok(out)
+}
+
+/// Narrows a whole-project report to the selected paths so cross-file refs are not false positives.
+fn restrict_report_to_paths(
+    report: &mut CheckReport,
+    index: &ProjectIndex,
+    root: &Path,
+    selected: &[PathBuf],
+    scanned_files: usize,
+) {
+    let prefixes: Vec<String> = selected
+        .iter()
+        .map(|p| to_rel_slash_path(root, p))
+        .collect();
+    let config_rel = format!("{MELA_DIR}/{CONFIG_FILE}");
+    let in_selection = |file: &str| {
+        prefixes.iter().any(|pre| {
+            pre.is_empty()
+                || file == pre
+                || file
+                    .strip_prefix(pre.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let keep_file = |file: &str| file == config_rel || in_selection(file);
+
+    report
+        .diagnostics
+        .retain(|d| d.file.as_deref().is_none_or(keep_file));
+    report
+        .snippets
+        .retain(|key, _| key.rsplit_once(':').is_none_or(|(file, _)| keep_file(file)));
+    let count = |sev: Severity| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == sev)
+            .count()
+    };
+    report.error_count = count(Severity::Error);
+    report.warning_count = count(Severity::Warning);
+    report.info_count = count(Severity::Info);
+    report.valid = report.error_count == 0;
+    report.scope_count = index
+        .scopes
+        .values()
+        .filter(|s| in_selection(&s.span.file))
+        .count();
+    report.reference_count = index
+        .references
+        .iter()
+        .filter(|r| in_selection(&r.span.file))
+        .count();
+    report.scanned_files = scanned_files;
+}
+
+/// Builds a "scope not found" error with substring matches or close (typo-distance) suggestions.
+fn scope_not_found(index: &ProjectIndex, query: &str) -> anyhow::Error {
+    if index.scopes.is_empty() {
+        return anyhow::anyhow!(
+            "scope `{query}` not found in project (project has 0 Scopes; run `status --untracked` to inspect candidate symbols)"
+        );
+    }
+    let q_low = query.to_lowercase();
+    let substring: Vec<&str> = index
+        .scopes
+        .keys()
+        .filter(|k| k.to_lowercase().contains(&q_low))
+        .take(6)
+        .map(String::as_str)
+        .collect();
+    if !substring.is_empty() {
+        return anyhow::anyhow!(
+            "scope `{query}` not found in project (did you mean: {}?)",
+            substring.join(", ")
+        );
+    }
+    let max_dist = (query.chars().count() / 4).max(2);
+    let mut close: Vec<(usize, &str)> = index
+        .scopes
+        .keys()
+        .filter_map(|k| {
+            let k_low = k.to_lowercase();
+            let leaf_dist = k_low
+                .rsplit_once('.')
+                .map(|(_, leaf)| edit_distance(&q_low, leaf))
+                .unwrap_or(usize::MAX);
+            let d = edit_distance(&q_low, &k_low).min(leaf_dist);
+            (d <= max_dist).then_some((d, k.as_str()))
+        })
+        .collect();
+    close.sort();
+    if close.is_empty() {
+        anyhow::anyhow!("scope `{query}` not found in project (try `search <term>`)")
+    } else {
+        let names: Vec<&str> = close.iter().take(5).map(|(_, k)| *k).collect();
+        anyhow::anyhow!(
+            "scope `{query}` not found in project (did you mean: {}?)",
+            names.join(", ")
+        )
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b_chars.len() + 1];
+        for (j, cb) in b_chars.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != *cb);
+            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b_chars.len()]
+}
+
+/// Pads plain text by character width before passing it to ANSI `Painter` helpers.
+fn pad_right(raw: &str, width: usize) -> String {
+    let visible = raw.chars().count();
+    if visible >= width {
+        raw.to_string()
+    } else {
+        format!("{raw}{}", " ".repeat(width - visible))
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", head.trim_end())
+    } else {
+        head
     }
 }
 
@@ -624,6 +898,14 @@ fn cmd_init(root: &Path, args: InitArgs<'_>) -> Result<()> {
     }
 
     fs::create_dir_all(&mela_dir)?;
+
+    if let Some(outer) = root.ancestors().skip(1).find(|a| a.join(MELA_DIR).is_dir()) {
+        eprintln!(
+            "warning: creating a nested Meta-lang project inside {} (commands run below {} will use this nested `.mela/` instead)",
+            outer.display(),
+            root.display()
+        );
+    }
 
     let mut cfg = MelaConfig::default();
     cfg.project.name = args.name.unwrap_or_else(|| {
@@ -675,21 +957,23 @@ fn cmd_init(root: &Path, args: InitArgs<'_>) -> Result<()> {
         fs::write(&melaignore_path, content)?;
     }
 
-    println!(
+    outln!(
         "Initialized Meta-lang in {} (mode: {:?}, language: {})",
         mela_dir.display(),
         cfg.language.mode,
         cfg.intent.language
     );
-    println!("  Config:    {}", cfg_path.display());
-    println!("  Prompt:    {}", prompt_path.display());
-    println!("  Bootstrap: {}", bootstrap_path.display());
+    outln!("  Config:    {}", cfg_path.display());
+    outln!("  Prompt:    {}", prompt_path.display());
+    outln!("  Bootstrap: {}", bootstrap_path.display());
     if !args.ignore.is_empty() {
-        println!("  Ignore:    {}", melaignore_path.display());
+        outln!("  Ignore:    {}", melaignore_path.display());
     }
-    println!(
+    outln!(
         "Next: run `{} prompt` (greenfield) or `{} prompt --bootstrap` & `{} status --untracked` (existing repo).",
-        args.bin_name, args.bin_name, args.bin_name
+        args.bin_name,
+        args.bin_name,
+        args.bin_name
     );
     Ok(())
 }
@@ -705,6 +989,7 @@ struct UntrackedSymbolItem {
 
 #[derive(Serialize)]
 struct StatusReport {
+    root: String,
     cli_version: String,
     annotation_spec: String,
     data_spec: String,
@@ -712,6 +997,7 @@ struct StatusReport {
     mode: String,
     language: String,
     scanned_files: usize,
+    scanned_by_ext: BTreeMap<String, usize>,
     ignored_files: usize,
     governed_files: usize,
     scope_count: usize,
@@ -736,8 +1022,10 @@ fn cmd_status(
     all_symbols: bool,
     format: BasicFormat,
     p: Painter,
+    bin_name: &str,
 ) -> Result<()> {
     let index = ProjectIndex::build(root, &[], cfg)?;
+    let scanned_by_ext = collect_scanned_extensions(root, cfg)?;
     let check = validate_project(&index, cfg, false);
 
     let synced_scopes = index.scopes.values().filter(|s| s.hash_matches()).count();
@@ -809,6 +1097,7 @@ fn cmd_status(
     }
 
     let report = StatusReport {
+        root: root.display().to_string(),
         cli_version: CLI_VERSION.to_string(),
         annotation_spec: cfg.versions.annotation_spec.clone(),
         data_spec: cfg.versions.data_spec.clone(),
@@ -816,6 +1105,7 @@ fn cmd_status(
         mode: format!("{:?}", cfg.language.mode).to_lowercase(),
         language: cfg.intent.language.clone(),
         scanned_files: index.scanned_files,
+        scanned_by_ext,
         ignored_files: index.ignored_files.len(),
         governed_files: governed_files_set.len(),
         scope_count: index.scopes.len(),
@@ -835,7 +1125,7 @@ fn cmd_status(
 
     match format {
         BasicFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            outln!("{}", serde_json::to_string_pretty(&report)?);
         }
         BasicFormat::Text => {
             let health = if report.valid {
@@ -843,58 +1133,83 @@ fn cmd_status(
             } else {
                 p.red(&format!("INVALID ({} error(s))", report.error_count))
             };
-            println!(
+            outln!(
                 "Project:    {} (mode: {}, lang: {}) [{}]",
                 p.bold(&report.project_name),
                 report.mode,
                 report.language,
                 health
             );
-            println!(
+            outln!("{} {}", p.dim("Root:      "), report.root);
+            outln!(
                 "Versions:   cli v{} | annotation-spec v{} | .mela data-spec v{}",
-                report.cli_version, report.annotation_spec, report.data_spec
+                report.cli_version,
+                report.annotation_spec,
+                report.data_spec
             );
-            println!(
-                "Files:      {} scanned, {} with Scopes, {} ignored via @scope.ignore-file",
-                report.scanned_files, report.governed_files, report.ignored_files
+            outln!(
+                "Files:      {} scanned{}, {} with Scopes, {} ignored via @scope.ignore-file",
+                report.scanned_files,
+                format_ext_breakdown(&report.scanned_by_ext),
+                report.governed_files,
+                report.ignored_files
             );
-            println!(
+            outln!(
                 "Scopes:     {} total ({} synced, {} unsynced)",
-                report.scope_count, report.synced_scopes, report.unsynced_scopes
+                report.scope_count,
+                report.synced_scopes,
+                report.unsynced_scopes
             );
-            println!(
+            outln!(
                 "References: {} total ({} stale)",
-                report.reference_count, report.stale_references
+                report.reference_count,
+                report.stale_references
             );
-            println!(
+            outln!(
                 "Symbols:    {} directly scoped | {} public untracked, {} internal untracked",
                 report.scoped_symbols,
                 report.untracked_public_symbols,
                 report.untracked_private_symbols
             );
 
-            if show_untracked {
+            if show_untracked || all_symbols {
                 if report.untracked_by_file.is_empty() {
-                    println!(
+                    outln!(
                         "\n{}",
                         p.green("No untracked symbols matching filter (all symbols governed or ignored).")
                     );
                 } else {
-                    println!("\nUntracked Candidate Symbols (leaf-first onboarding candidates):");
+                    outln!("\nUntracked Candidate Symbols (leaf-first onboarding candidates):");
                     for (file, syms) in &report.untracked_by_file {
-                        println!("  {} ({} symbol(s)):", p.cyan(file), syms.len());
+                        outln!("  {} ({} symbol(s)):", p.cyan(file), syms.len());
+                        let kind_width = syms
+                            .iter()
+                            .map(|s| {
+                                let vis = if s.is_public { "pub" } else { "priv" };
+                                vis.len() + 3 + s.kind.chars().count()
+                            })
+                            .max()
+                            .unwrap_or(0)
+                            .max(14);
+                        let name_width = syms
+                            .iter()
+                            .map(|s| s.name.chars().count())
+                            .max()
+                            .unwrap_or(0)
+                            .min(48);
                         for sym in syms {
                             let vis = if sym.is_public { "pub" } else { "priv" };
+                            let kind_tag = pad_right(&format!("[{vis} {}]", sym.kind), kind_width);
+                            let padded_name = pad_right(&sym.name, name_width);
                             let mod_note = if sym.governed_by_file_scope {
                                 " (inside file/module scope)"
                             } else {
                                 ""
                             };
-                            println!(
-                                "    - {:<14} {} {:<28} @ {}:{}{}",
-                                format!("[{vis} {}]", sym.kind),
-                                p.bold(&sym.name),
-                                "",
+                            outln!(
+                                "    - {} {} @ {}:{}{}",
+                                kind_tag,
+                                p.bold(&padded_name),
                                 file,
                                 sym.line,
                                 p.dim(mod_note)
@@ -903,8 +1218,8 @@ fn cmd_status(
                     }
                 }
             } else if report.untracked_public_symbols > 0 {
-                println!(
-                    "Hint:       run `mela status --untracked` to inspect {} untracked public symbol(s).",
+                outln!(
+                    "Hint:       run `{bin_name} status --untracked` to inspect {} untracked public symbol(s).",
                     report.untracked_public_symbols
                 );
             }
@@ -912,6 +1227,163 @@ fn cmd_status(
     }
 
     Ok(())
+}
+
+fn format_ext_breakdown(by_ext: &BTreeMap<String, usize>) -> String {
+    if by_ext.is_empty() {
+        return String::new();
+    }
+    let mut items: Vec<(&str, usize)> = by_ext.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let max_shown = if items.len() <= 6 { items.len() } else { 5 };
+    let mut parts: Vec<String> = items[..max_shown]
+        .iter()
+        .map(|(ext, count)| format!("{count} {ext}"))
+        .collect();
+    if items.len() > max_shown {
+        let rest: usize = items[max_shown..].iter().map(|(_, c)| *c).sum();
+        parts.push(format!("+{rest} other"));
+    }
+    format!(" ({})", parts.join(", "))
+}
+
+fn collect_scanned_extensions(root: &Path, cfg: &MelaConfig) -> Result<BTreeMap<String, usize>> {
+    let build_set = |patterns: &[String]| -> Result<GlobSet> {
+        let mut b = GlobSetBuilder::new();
+        for pat in patterns {
+            b.add(Glob::new(pat)?);
+        }
+        Ok(b.build()?)
+    };
+    let exclude = build_set(&cfg.project.exclude)?;
+    let mut dir_builder = GlobSetBuilder::new();
+    for pat in &cfg.project.exclude {
+        if let Some(prefix) = pat.strip_suffix("/**")
+            && !prefix.is_empty()
+        {
+            dir_builder.add(Glob::new(prefix)?);
+            if !prefix.starts_with("**/") && !prefix.contains('/') {
+                dir_builder.add(Glob::new(&format!("**/{prefix}"))?);
+            }
+        }
+    }
+    let exclude_dirs = dir_builder.build()?;
+    let include = if cfg.project.include.is_empty() {
+        None
+    } else {
+        Some(build_set(&cfg.project.include)?)
+    };
+
+    let targets: Vec<PathBuf> = static_include_roots_for_status(root, &cfg.project.include)
+        .unwrap_or_else(|| vec![root.to_path_buf()]);
+
+    let mut files = Vec::new();
+    for target in targets {
+        if target.is_file() {
+            let rel = to_rel_slash_path(root, &target);
+            if !exclude.is_match(&rel) && include.as_ref().is_none_or(|inc| inc.is_match(&rel)) {
+                files.push(target);
+            }
+            continue;
+        }
+        if !target.exists() {
+            continue;
+        }
+        let root_buf = root.to_path_buf();
+        let dir_pruner = exclude_dirs.clone();
+        let mut wb = WalkBuilder::new(&target);
+        wb.hidden(false)
+            .parents(false)
+            .git_ignore(true)
+            .git_exclude(true)
+            .add_custom_ignore_filename(".melaignore");
+        let root_melaignore = root.join(".melaignore");
+        if root_melaignore.is_file() {
+            let _ = wb.add_ignore(root_melaignore);
+        }
+        let root_gitignore = root.join(".gitignore");
+        if root_gitignore.is_file() {
+            let _ = wb.add_ignore(root_gitignore);
+        }
+        wb.filter_entry(move |entry| {
+            let p = entry.path();
+            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                let rel = to_rel_slash_path(&root_buf, p);
+                if rel == ".git" || rel == ".mela" || dir_pruner.is_match(&rel) {
+                    return false;
+                }
+            }
+            true
+        });
+        for entry in wb.build().flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let rel = to_rel_slash_path(root, p);
+            if rel.starts_with(".git/")
+                || rel.starts_with(".mela/")
+                || rel == ".melaignore"
+                || rel == ".gitignore"
+            {
+                continue;
+            }
+            if exclude.is_match(&rel) {
+                continue;
+            }
+            if let Some(inc) = &include
+                && !inc.is_match(&rel)
+            {
+                continue;
+            }
+            files.push(p.to_path_buf());
+        }
+    }
+    files.sort();
+    files.dedup();
+
+    let mut by_ext = BTreeMap::new();
+    for path in files {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| "no-ext".to_string());
+        *by_ext.entry(ext).or_insert(0) += 1;
+    }
+    Ok(by_ext)
+}
+
+fn static_include_roots_for_status(
+    root: &Path,
+    include_patterns: &[String],
+) -> Option<Vec<PathBuf>> {
+    if include_patterns.is_empty() {
+        return None;
+    }
+    let mut roots = Vec::new();
+    for pat in include_patterns {
+        let trimmed = pat.trim_start_matches("./");
+        let mut segs = Vec::new();
+        for seg in trimmed.split('/') {
+            if seg.is_empty() || seg.contains(['*', '?', '[', '{', '!']) {
+                break;
+            }
+            segs.push(seg);
+        }
+        if segs.is_empty() {
+            return None;
+        }
+        let mut pb = root.to_path_buf();
+        for s in segs {
+            pb.push(s);
+        }
+        if pb.exists() {
+            roots.push(pb);
+        }
+    }
+    Some(roots)
 }
 
 #[derive(Serialize)]
@@ -978,17 +1450,34 @@ impl QueryGroup {
         }
         let alts: Vec<String> = trimmed
             .split('|')
-            .map(|part| part.trim().to_ascii_lowercase())
+            .map(|part| part.trim().to_lowercase())
             .filter(|part| !part.is_empty())
             .collect();
-        match regex::RegexBuilder::new(trimmed)
-            .case_insensitive(true)
-            .multi_line(true)
-            .build()
-        {
-            Ok(re) => Some(Self::Regex { re, alts }),
-            Err(_) if !alts.is_empty() => Some(Self::LiteralAlts(alts)),
-            Err(_) => None,
+        let build = |pattern: &str| {
+            regex::RegexBuilder::new(pattern)
+                .case_insensitive(true)
+                .multi_line(true)
+                .build()
+                .ok()
+                .filter(|re| !re.is_match(""))
+        };
+        // Patterns matching the empty string (e.g. a trailing `foo|`) would match every Scope.
+        let regex = build(trimmed).or_else(|| {
+            let non_empty: Vec<&str> = trimmed
+                .split('|')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect();
+            if non_empty.is_empty() {
+                None
+            } else {
+                build(&non_empty.join("|"))
+            }
+        });
+        match regex {
+            Some(re) => Some(Self::Regex { re, alts }),
+            None if !alts.is_empty() => Some(Self::LiteralAlts(alts)),
+            None => None,
         }
     }
 
@@ -996,7 +1485,7 @@ impl QueryGroup {
         match self {
             Self::Regex { re, .. } => re.is_match(text),
             Self::LiteralAlts(alts) => {
-                let low = text.to_ascii_lowercase();
+                let low = text.to_lowercase();
                 alts.iter().any(|alt| low.contains(alt))
             }
         }
@@ -1017,12 +1506,17 @@ fn cmd_search(
     format: BasicFormat,
     p: Painter,
 ) -> Result<()> {
-    let index = ProjectIndex::build(root, &[], cfg)?;
-
     let groups: Vec<QueryGroup> = terms
         .iter()
         .filter_map(|t| QueryGroup::compile(t))
         .collect();
+    if groups.is_empty() {
+        bail!(
+            "search pattern {:?} is empty (pass a keyword, regex, or `a|b` alternation)",
+            terms.join(" ")
+        );
+    }
+    let index = ProjectIndex::build(root, &[], cfg)?;
 
     let mut file_lines_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let scopes_by_file: BTreeMap<String, Vec<&Scope>> = {
@@ -1106,8 +1600,8 @@ fn cmd_search(
             .iter()
             .flat_map(|g| g.alts().iter().map(String::as_str))
             .collect();
-        let meta_low = meta_hay.to_ascii_lowercase();
-        let combined_low = combined_hay.to_ascii_lowercase();
+        let meta_low = meta_hay.to_lowercase();
+        let combined_low = combined_hay.to_lowercase();
         let meta_group_hits = groups.iter().filter(|g| g.is_match(&meta_hay)).count();
         let meta_alt_hits = all_alts
             .iter()
@@ -1118,9 +1612,10 @@ fn cmd_search(
             .filter(|alt| combined_low.contains(**alt))
             .count();
         let id_exact_bonus = usize::from(all_alts.iter().any(|alt| {
-            let id_l = s.id.to_ascii_lowercase();
+            let id_l = s.id.to_lowercase();
             id_l == *alt || id_l.ends_with(&format!(".{alt}"))
         })) * 20;
+
         let rank_score =
             id_exact_bonus + (meta_group_hits + meta_alt_hits) * 5 + total_alt_hits + 1;
 
@@ -1136,7 +1631,7 @@ fn cmd_search(
                 continue;
             }
             if groups.iter().any(|g| g.is_match(raw)) {
-                matched_lines.push(format!("L{ln}: {trimmed}"));
+                matched_lines.push(format!("L{ln}: {}", truncate_chars(trimmed, 180)));
                 if matched_lines.len() >= 3 {
                     break;
                 }
@@ -1246,7 +1741,7 @@ fn cmd_search(
                 continue;
             }
             if groups.iter().any(|g| g.is_match(raw)) {
-                matched_lines.push(format!("L{ln}: {trimmed}"));
+                matched_lines.push(format!("L{ln}: {}", truncate_chars(trimmed, 180)));
                 if matched_lines.len() >= 2 {
                     break;
                 }
@@ -1268,23 +1763,23 @@ fn cmd_search(
     });
 
     match format {
-        BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&hits)?),
+        BasicFormat::Json => outln!("{}", serde_json::to_string_pretty(&hits)?),
         BasicFormat::Text => {
             if hits.is_empty() && untracked_hits.is_empty() {
-                println!(
+                outln!(
                     "No Scopes or AST symbols matched query `{}` (root: {}).",
                     terms.join(" "),
                     root.display()
                 );
             } else {
-                println!(
+                outln!(
                     "Found {} Scope(s) matching `{}` (root: {}):",
                     hits.len(),
                     p.bold(&terms.join(" ")),
                     p.dim(&root.display().to_string())
                 );
                 for (idx, h) in hits.iter().enumerate() {
-                    println!(
+                    outln!(
                         "\n{} ({}) @ {} | {}",
                         p.cyan(&h.id),
                         h.kind,
@@ -1293,15 +1788,15 @@ fn cmd_search(
                     );
                     if idx < 8 {
                         for l in h.intent.lines() {
-                            println!("  | {l}");
+                            outln!("  | {l}");
                         }
                     } else if let Some(first) =
                         h.intent.lines().map(str::trim).find(|l| !l.is_empty())
                     {
-                        println!("  | {first}");
+                        outln!("  | {first}");
                     }
                     for ml in &h.matched_lines {
-                        println!("  {} {ml}", p.dim("match:"));
+                        outln!("  {} {ml}", p.dim("match:"));
                     }
                     if !h.callees.is_empty() {
                         let shown = h.callees.len().min(8);
@@ -1310,7 +1805,7 @@ fn cmd_search(
                         } else {
                             String::new()
                         };
-                        println!("  -> calls: {}{tail}", h.callees[..shown].join(", "));
+                        outln!("  -> calls: {}{tail}", h.callees[..shown].join(", "));
                     }
                     if !h.callers.is_empty() {
                         let shown = h.callers.len().min(8);
@@ -1319,12 +1814,12 @@ fn cmd_search(
                         } else {
                             String::new()
                         };
-                        println!("  <- called by: {}{tail}", h.callers[..shown].join(", "));
+                        outln!("  <- called by: {}{tail}", h.callers[..shown].join(", "));
                     }
                 }
                 if !untracked_hits.is_empty() {
                     let shown = untracked_hits.len().min(15);
-                    println!(
+                    outln!(
                         "\nUntracked AST symbol(s) matching query ({}{}):",
                         shown,
                         if untracked_hits.len() > shown {
@@ -1334,14 +1829,14 @@ fn cmd_search(
                         }
                     );
                     for u in untracked_hits.iter().take(shown) {
-                        println!(
+                        outln!(
                             "  [{}] {} @ {}",
                             u.kind,
                             p.bold(&u.name),
                             p.bold(&u.location)
                         );
                         for ml in &u.matched_lines {
-                            println!("    {} {ml}", p.dim("match:"));
+                            outln!("    {} {ml}", p.dim("match:"));
                         }
                     }
                 }
@@ -1371,7 +1866,7 @@ fn cmd_hash(
     if !filter_scopes.is_empty() {
         for id in filter_scopes {
             if !index.scopes.contains_key(id) {
-                bail!("scope `{id}` not found in project");
+                return Err(scope_not_found(&index, id));
             }
         }
     }
@@ -1484,42 +1979,45 @@ fn cmd_hash(
 
     match format {
         BasicFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            outln!("{}", serde_json::to_string_pretty(&report)?);
         }
         BasicFormat::Text => {
             let compact = !show_all && filter_scopes.is_empty();
-            let any_visible = report
+            let visible_entries: Vec<&HashEntryReport> = report
                 .entries
                 .iter()
-                .any(|e| !compact || e.status != "up-to-date" || !e.stale_callers.is_empty());
-            if any_visible {
-                println!("{} {}", p.dim("Root:"), report.root);
+                .filter(|e| !compact || e.status != "up-to-date" || !e.stale_callers.is_empty())
+                .collect();
+            let hidden_synced = report.entries.len().saturating_sub(visible_entries.len());
+            if !visible_entries.is_empty() {
+                outln!("{} {}", p.dim("Root:"), report.root);
             }
-            let mut hidden_synced = 0usize;
-            for e in &report.entries {
-                if compact && e.status == "up-to-date" && e.stale_callers.is_empty() {
-                    hidden_synced += 1;
-                    continue;
-                }
+            let id_width = visible_entries
+                .iter()
+                .map(|e| e.id.chars().count())
+                .max()
+                .unwrap_or(0)
+                .clamp(16, 48);
+            for e in visible_entries {
                 let decl = e.declared_hash.as_deref().unwrap_or("<none>");
-                let tag_raw = format!("[{}]", e.status);
-                let padded = format!("{tag_raw:<12}");
+                let padded_tag = pad_right(&format!("[{}]", e.status), 12);
                 let styled_tag = match e.status.as_str() {
-                    "up-to-date" => p.green(&padded),
-                    "updated" => p.cyan(&padded),
-                    _ => p.yellow(&padded),
+                    "up-to-date" => p.green(&padded_tag),
+                    "updated" => p.cyan(&padded_tag),
+                    _ => p.yellow(&padded_tag),
                 };
-                println!(
-                    "{} {:<28} computed={} (declared={}) @ {}:{}",
+                let padded_id = pad_right(&e.id, id_width);
+                outln!(
+                    "{} {} computed={} (declared={}) @ {}:{}",
                     styled_tag,
-                    p.bold(&e.id),
+                    p.bold(&padded_id),
                     e.computed_hash,
                     p.dim(decl),
                     e.file,
                     e.line
                 );
                 for sc in &e.stale_callers {
-                    println!(
+                    outln!(
                         "             {} stale reference in `{}` @ {} (has {}, target is now {})",
                         p.yellow("!"),
                         sc.caller,
@@ -1533,24 +2031,24 @@ fn cmd_hash(
                             .rsplit_once(':')
                             .map(|(_, l)| format!("line {l}:"))
                             .unwrap_or_else(|| "line:".to_string());
-                        println!("               {} {}", p.dim(&ln_label), raw_line);
+                        outln!("               {} {}", p.dim(&ln_label), raw_line);
                     }
                 }
             }
             if hidden_synced > 0 {
-                println!(
+                outln!(
                     "{} scope(s) already up-to-date (pass `--all` to list every scope).",
                     hidden_synced
                 );
             }
             if write {
-                println!(
+                outln!(
                     "Updated {} Scope hash(es). (Reference hashes are never auto-modified.)",
                     report.updated_count
                 );
             }
             if total_stale_callers > 0 {
-                println!(
+                outln!(
                     "{} {} downstream reference(s) now point to older Scope hashes; review compatibility and update their `@ref` hashes manually.",
                     p.yellow("Note:"),
                     total_stale_callers

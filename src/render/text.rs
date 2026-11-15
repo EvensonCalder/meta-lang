@@ -1,5 +1,5 @@
 // @scope.file render.text
-// @hash sha256:d8d495944944c014
+// @hash sha256:c9e12a3ef563948b
 // @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.model sha256:d87ebfec75cd5120
 // @ref default core.validator sha256:7619e4d39fcacf42
@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
-use crate::graph::{ContextView, GraphData, GraphExpand, GraphNode, InspectView};
+use crate::graph::{ContextView, GraphData, GraphExpand, GraphNode, InspectView, NavDirection};
 use crate::model::{RelationKind, Severity};
 use crate::validator::CheckReport;
 
@@ -425,6 +425,7 @@ pub fn format_graph_text_styled(graph: &GraphData, p: Painter) -> String {
             "",
             is_last_root,
             None,
+            None,
             graph,
             &node_map,
             &mut active_path,
@@ -433,6 +434,25 @@ pub fn format_graph_text_styled(graph: &GraphData, p: Painter) -> String {
             p,
             &mut out,
         );
+    }
+
+    for node in &graph.nodes {
+        if !node.is_external && !expanded_globally.contains(node.id.as_str()) {
+            render_tree_node(
+                node.id.as_str(),
+                "",
+                true,
+                None,
+                None,
+                graph,
+                &node_map,
+                &mut active_path,
+                &mut expanded_globally,
+                0,
+                p,
+                &mut out,
+            );
+        }
     }
 
     if !graph.scc_groups.is_empty() {
@@ -450,12 +470,22 @@ pub fn format_graph_text_styled(graph: &GraphData, p: Painter) -> String {
     out
 }
 
+type TreeChildEdge<'a> = (
+    &'a str,
+    &'a str,
+    bool,
+    &'a str,
+    &'a str,
+    (&'a str, &'a str, RelationKind),
+);
+
 #[allow(clippy::too_many_arguments)]
 fn render_tree_node(
     node_id: &str,
     prefix: &str,
     is_last: bool,
     via_edge: Option<(&str, bool, &str, &str)>,
+    arrival_edge: Option<(&str, &str, RelationKind)>,
     graph: &GraphData,
     node_map: &HashMap<&str, &GraphNode>,
     active_path: &mut BTreeSet<String>,
@@ -564,62 +594,132 @@ fn render_tree_node(
         return;
     }
 
-    let mut children_edges: Vec<(&str, &str, bool, &str, &str)> = Vec::new();
+    let mut children_edges: Vec<TreeChildEdge<'_>> = Vec::new();
     if depth < graph.max_depth {
+        let go_down = matches!(graph.direction, NavDirection::Down | NavDirection::Both);
+        let go_up = matches!(graph.direction, NavDirection::Up | NavDirection::Both);
         let mut seen_child_edges: BTreeSet<(&str, &str, bool, &str)> = BTreeSet::new();
         for e in &graph.edges {
-            match e.kind {
-                RelationKind::Contains if e.from == node_id => {
-                    if seen_child_edges.insert((e.to.as_str(), "contains", e.stale, "")) {
-                        children_edges.push((&e.to, "contains", e.stale, e.intent.as_str(), ""));
+            let edge_id = (e.from.as_str(), e.to.as_str(), e.kind);
+            if arrival_edge == Some(edge_id) {
+                continue;
+            }
+            if go_down {
+                match e.kind {
+                    RelationKind::Contains if e.from == node_id => {
+                        if seen_child_edges.insert((e.to.as_str(), "contains", e.stale, "")) {
+                            children_edges.push((
+                                &e.to,
+                                "contains",
+                                e.stale,
+                                e.intent.as_str(),
+                                "",
+                                edge_id,
+                            ));
+                        }
                     }
-                }
-                RelationKind::Implements if e.to == node_id => {
-                    let parent_also_implements = node_map
-                        .get(e.from.as_str())
-                        .and_then(|child| child.parent.as_deref())
-                        .is_some_and(|parent_id| {
-                            graph.edges.iter().any(|pe| {
-                                pe.kind == RelationKind::Implements
-                                    && pe.from == parent_id
-                                    && pe.to == node_id
-                            })
-                        });
-                    if !parent_also_implements
-                        && seen_child_edges.insert((
-                            e.from.as_str(),
-                            "realized-by",
-                            e.stale,
-                            e.intent.trim(),
-                        ))
+                    RelationKind::Implements if e.to == node_id => {
+                        let parent_also_implements = node_map
+                            .get(e.from.as_str())
+                            .and_then(|child| child.parent.as_deref())
+                            .is_some_and(|parent_id| {
+                                graph.edges.iter().any(|pe| {
+                                    pe.kind == RelationKind::Implements
+                                        && pe.from == parent_id
+                                        && pe.to == node_id
+                                })
+                            });
+                        if !parent_also_implements
+                            && seen_child_edges.insert((
+                                e.from.as_str(),
+                                "realized-by",
+                                e.stale,
+                                e.intent.trim(),
+                            ))
+                        {
+                            children_edges.push((
+                                &e.from,
+                                "realized-by",
+                                e.stale,
+                                e.intent.as_str(),
+                                e.location.as_str(),
+                                edge_id,
+                            ));
+                        }
+                    }
+                    RelationKind::Depends
+                        if e.from == node_id
+                            && seen_child_edges.insert((
+                                e.to.as_str(),
+                                "calls",
+                                e.stale,
+                                e.intent.trim(),
+                            )) =>
                     {
                         children_edges.push((
-                            &e.from,
-                            "realized-by",
+                            &e.to,
+                            "calls",
                             e.stale,
                             e.intent.as_str(),
                             e.location.as_str(),
+                            edge_id,
                         ));
                     }
+                    _ => {}
                 }
-                RelationKind::Depends
-                    if e.from == node_id
-                        && seen_child_edges.insert((
-                            e.to.as_str(),
-                            "calls",
+            }
+            if go_up {
+                match e.kind {
+                    RelationKind::Contains if e.to == node_id => {
+                        if seen_child_edges.insert((e.from.as_str(), "parent", e.stale, "")) {
+                            children_edges.push((
+                                &e.from,
+                                "parent",
+                                e.stale,
+                                e.intent.as_str(),
+                                "",
+                                edge_id,
+                            ));
+                        }
+                    }
+                    RelationKind::Implements
+                        if e.from == node_id
+                            && seen_child_edges.insert((
+                                e.to.as_str(),
+                                "implements",
+                                e.stale,
+                                e.intent.trim(),
+                            )) =>
+                    {
+                        children_edges.push((
+                            &e.to,
+                            "implements",
                             e.stale,
-                            e.intent.trim(),
-                        )) =>
-                {
-                    children_edges.push((
-                        &e.to,
-                        "calls",
-                        e.stale,
-                        e.intent.as_str(),
-                        e.location.as_str(),
-                    ));
+                            e.intent.as_str(),
+                            e.location.as_str(),
+                            edge_id,
+                        ));
+                    }
+                    RelationKind::Depends
+                        if e.to == node_id
+                            && seen_child_edges.insert((
+                                e.from.as_str(),
+                                "called-by",
+                                e.stale,
+                                e.intent.trim(),
+                            )) =>
+                    {
+                        children_edges.push((
+                            &e.from,
+                            "called-by",
+                            e.stale,
+                            e.intent.as_str(),
+                            e.location.as_str(),
+                            edge_id,
+                        ));
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
     }
@@ -687,13 +787,14 @@ fn render_tree_node(
 
     active_path.insert(node_id.to_string());
 
-    for (i, (target_id, rel, stale, reason, loc)) in children_edges.iter().enumerate() {
+    for (i, (target_id, rel, stale, reason, loc, step_edge)) in children_edges.iter().enumerate() {
         let last = i + 1 == children_edges.len();
         render_tree_node(
             target_id,
             &next_prefix,
             last,
             Some((rel, *stale, reason, loc)),
+            Some(*step_edge),
             graph,
             node_map,
             active_path,
@@ -716,7 +817,7 @@ fn summarize_intent(intent: &str, max_chars: usize) -> String {
     for (i, line) in lines.iter().enumerate() {
         let stripped = line.trim_start_matches('#').trim();
         // Skip bare section labels like `Purpose:` when prose follows
-        if stripped.ends_with(':') && stripped.len() <= 24 && i + 1 < lines.len() {
+        if stripped.ends_with(':') && stripped.chars().count() <= 24 && i + 1 < lines.len() {
             continue;
         }
         // Combine short Markdown heading with first prose line when available

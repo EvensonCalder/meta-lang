@@ -1,5 +1,5 @@
 // @scope.file render.mermaid
-// @hash sha256:c8ca8672676e09cf
+// @hash sha256:79398068a2f76d8b
 // @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.model sha256:d87ebfec75cd5120
 // Exports graph topologies to Mermaid, Graphviz DOT, and Markdown architecture atlases.
@@ -13,6 +13,7 @@ use crate::model::RelationKind;
 pub fn format_mermaid(graph: &GraphData) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "flowchart TD");
+    let ids = unique_node_ids(graph);
 
     let scc_members: BTreeSet<&str> = graph
         .scc_groups
@@ -45,11 +46,12 @@ pub fn format_mermaid(graph: &GraphData) -> String {
         }
     }
 
+    let ns_ids = unique_ids(clustered_ns.keys().map(String::as_str), "ns_");
     for (ns, nodes) in &clustered_ns {
-        let sg_id = format!("ns_{}", sanitize_token(ns));
+        let sg_id = &ns_ids[ns.as_str()];
         let _ = writeln!(out, "  subgraph {sg_id}[\"{}.*\"]", escape_mermaid(ns));
         for n in nodes {
-            emit_mermaid_node(&mut out, "    ", n, graph.expand);
+            emit_mermaid_node(&mut out, "    ", n, graph.expand, &ids);
         }
         let _ = writeln!(out, "  end");
     }
@@ -61,16 +63,16 @@ pub fn format_mermaid(graph: &GraphData) -> String {
         let _ = writeln!(out, "  subgraph scc_{}[\"SCC Cycle #{}\"]", idx + 1, scc.id);
         for m in &scc.members {
             if let Some(n) = node_by_id.get(m.as_str()) {
-                emit_mermaid_node(&mut out, "    ", n, graph.expand);
+                emit_mermaid_node(&mut out, "    ", n, graph.expand, &ids);
             } else {
-                let _ = writeln!(out, "    {}", sanitize_id(m));
+                let _ = writeln!(out, "    {}", ids[m.as_str()]);
             }
         }
         let _ = writeln!(out, "  end");
     }
 
     for n in &ungrouped {
-        emit_mermaid_node(&mut out, "  ", n, graph.expand);
+        emit_mermaid_node(&mut out, "  ", n, graph.expand, &ids);
     }
 
     let mut stale_edge_indices: Vec<usize> = Vec::new();
@@ -96,11 +98,11 @@ pub fn format_mermaid(graph: &GraphData) -> String {
         )) {
             continue;
         }
-        let from = sanitize_id(&e.from);
-        let to = sanitize_id(&e.to);
+        let from = &ids[e.from.as_str()];
+        let to = &ids[e.to.as_str()];
         let reason_suffix = if graph.expand != GraphExpand::None && !e.intent.trim().is_empty() {
             let short = truncate_str(e.intent.lines().next().unwrap_or("").trim(), 48);
-            format!(": {}", escape_mermaid(&short).replace('|', "/"))
+            format!(": {}", escape_mermaid(&short))
         } else {
             String::new()
         };
@@ -153,8 +155,14 @@ pub fn format_mermaid(graph: &GraphData) -> String {
     out
 }
 
-fn emit_mermaid_node(out: &mut String, indent: &str, n: &GraphNode, expand: GraphExpand) {
-    let mid = sanitize_id(&n.id);
+fn emit_mermaid_node(
+    out: &mut String,
+    indent: &str,
+    n: &GraphNode,
+    expand: GraphExpand,
+    ids: &BTreeMap<&str, String>,
+) {
+    let mid = &ids[n.id.as_str()];
     let mut label = if n.is_external {
         escape_mermaid(&n.id)
     } else {
@@ -236,10 +244,16 @@ pub fn format_dot(graph: &GraphData) -> String {
         }
     }
 
-    for (ns, nodes) in by_ns {
+    let clustered: Vec<&str> = by_ns
+        .iter()
+        .filter(|(_, nodes)| nodes.len() >= 2)
+        .map(|(ns, _)| ns.as_str())
+        .collect();
+    let cluster_ids = unique_ids(clustered.iter().copied(), "cluster_ns_");
+    for (ns, nodes) in &by_ns {
         if nodes.len() >= 2 {
-            let _ = writeln!(out, "  subgraph cluster_ns_{} {{", sanitize_token(&ns));
-            let _ = writeln!(out, "    label=\"{}.*\";", escape_dot(&ns));
+            let _ = writeln!(out, "  subgraph {} {{", cluster_ids[ns.as_str()]);
+            let _ = writeln!(out, "    label=\"{}.*\";", escape_dot(ns));
             let _ = writeln!(
                 out,
                 "    style=\"rounded,filled\"; color=\"#cbd5e1\"; fillcolor=\"#f8fafc\"; fontcolor=\"#334155\"; fontsize=11;"
@@ -249,7 +263,7 @@ pub fn format_dot(graph: &GraphData) -> String {
             }
             let _ = writeln!(out, "  }}");
         } else {
-            ungrouped.extend(nodes);
+            ungrouped.extend(nodes.iter().copied());
         }
     }
 
@@ -272,7 +286,27 @@ pub fn format_dot(graph: &GraphData) -> String {
         emit_dot_node(&mut out, "  ", n, graph.expand);
     }
 
+    let mut seen_dot_edges: BTreeSet<(&str, &str, u8, bool, &str)> = BTreeSet::new();
     for e in &graph.edges {
+        let kind_code = match e.kind {
+            RelationKind::Contains => 0,
+            RelationKind::Implements => 1,
+            RelationKind::Depends => 2,
+        };
+        let reason_key = if graph.expand != GraphExpand::None {
+            e.intent.trim()
+        } else {
+            ""
+        };
+        if !seen_dot_edges.insert((
+            e.from.as_str(),
+            e.to.as_str(),
+            kind_code,
+            e.stale,
+            reason_key,
+        )) {
+            continue;
+        }
         let (style, color, base_label) = match (e.kind, e.stale) {
             (RelationKind::Contains, _) => ("solid", "#94a3b8", "contains"),
             (RelationKind::Implements, false) => ("dashed", "#4f46e5", "implements"),
@@ -322,7 +356,7 @@ fn emit_dot_node(out: &mut String, indent: &str, n: &GraphNode, expand: GraphExp
         if txt.is_empty() {
             String::new()
         } else {
-            format!("\\n{}", escape_dot(&txt).replace('\n', "\\n"))
+            format!("\\n{}", escape_dot(&txt))
         }
     } else {
         String::new()
@@ -419,17 +453,17 @@ pub fn format_markdown_atlas(graph: &GraphData) -> String {
         } else {
             n.hash_status.as_str()
         };
-        let intent_cell = if graph.expand == GraphExpand::Full {
+        let raw_intent = if graph.expand == GraphExpand::Full {
             n.intent
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
                 .collect::<Vec<_>>()
                 .join(" ")
-                .replace('|', "\\|")
         } else {
-            summarize_intent(&n.intent, 140).replace('|', "\\|")
+            summarize_intent(&n.intent, 140)
         };
+        let intent_cell = escape_markdown_cell(&raw_intent);
         let _ = writeln!(
             out,
             "| `{}` | `{}` | `{status}` | {loc} | {} |",
@@ -448,7 +482,7 @@ fn summarize_intent(intent: &str, max_chars: usize) -> String {
         .collect();
     for (i, line) in lines.iter().enumerate() {
         let stripped = line.trim_start_matches('#').trim();
-        if stripped.ends_with(':') && stripped.len() <= 24 && i + 1 < lines.len() {
+        if stripped.ends_with(':') && stripped.chars().count() <= 24 && i + 1 < lines.len() {
             continue;
         }
         if line.starts_with('#') && i + 1 < lines.len() {
@@ -496,10 +530,6 @@ fn wrap_lines(s: &str, max_width: usize) -> String {
     out_lines.join("\n")
 }
 
-fn sanitize_id(id: &str) -> String {
-    format!("n_{}", sanitize_token(id))
-}
-
 fn sanitize_token(id: &str) -> String {
     let mut s = String::with_capacity(id.len());
     for ch in id.chars() {
@@ -512,12 +542,81 @@ fn sanitize_token(id: &str) -> String {
     s
 }
 
+/// Maps every graph ID to a Mermaid-safe node ID, de-duplicating IDs that sanitize identically.
+fn unique_node_ids(graph: &GraphData) -> BTreeMap<&str, String> {
+    let all: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .chain(
+            graph
+                .edges
+                .iter()
+                .flat_map(|e| [e.from.as_str(), e.to.as_str()]),
+        )
+        .chain(
+            graph
+                .scc_groups
+                .iter()
+                .flat_map(|g| g.members.iter().map(String::as_str)),
+        )
+        .collect();
+    unique_ids(all.into_iter(), "n_")
+}
+
+/// Assigns `prefix + sanitized` IDs in sorted order, suffixing `_2`, `_3`, ... on collisions.
+fn unique_ids<'a>(names: impl Iterator<Item = &'a str>, prefix: &str) -> BTreeMap<&'a str, String> {
+    let sorted: BTreeSet<&str> = names.collect();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let mut out = BTreeMap::new();
+    for name in sorted {
+        let base = format!("{prefix}{}", sanitize_token(name));
+        let mut candidate = base.clone();
+        let mut n = 2;
+        while !used.insert(candidate.clone()) {
+            candidate = format!("{base}_{n}");
+            n += 1;
+        }
+        out.insert(name, candidate);
+    }
+    out
+}
+
+/// Escapes label text with Mermaid entity codes so quotes, `#`, pipes, fences, and `%%` survive verbatim.
 fn escape_mermaid(s: &str) -> String {
-    s.replace('"', "'")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("#quot;"),
+            '#' => out.push_str("#35;"),
+            '<' => out.push_str("#lt;"),
+            '>' => out.push_str("#gt;"),
+            '|' => out.push_str("#124;"),
+            '`' => out.push_str("#96;"),
+            '%' => out.push_str("#37;"),
+            '&' => out.push_str("#38;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn escape_dot(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_markdown_cell(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace('`', "\\`")
 }
