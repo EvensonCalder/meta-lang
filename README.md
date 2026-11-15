@@ -1,7 +1,7 @@
 # Meta-lang (`mela` / `melao`)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/CLI-v0.1.0-0f766e.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/CLI-v0.1.1-0f766e.svg)](CHANGELOG.md)
 
 **Meta-lang** is a lightweight Rust CLI that helps AI coding agents and engineers preserve **design intent** and verify **cross-module dependencies** directly through ordinary source comments.
 

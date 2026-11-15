@@ -2,6 +2,19 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [0.1.1] - 2026-11-15
+
+### Fixed
+- **Sibling Class `self.*` / `this.*` Call Resolution (`src/validator.rs`)**: Disambiguated `self` / `this` / `cls` method calls inside sibling classes in the same file (such as `Client.send` vs `AsyncClient.send`) using the innermost enclosing AST container and Scope ID namespace before falling back to inherited file-level symbols.
+- **Post-Write Stale `@ref` Line Offsets & Cache Freshness (`src/cli.rs`)**: Rebuilt `ProjectIndex` immediately after `mela hash --write` inserts missing `@hash` headers so downstream stale `@ref` `line N:` snippets and `.mela/cache.json` always report exact post-write line numbers.
+- **Innermost `@ref.ignore` Scope Binding (`src/scanner.rs`, `src/index.rs`)**: Bound body-level and inline `@ref.ignore <symbol>` directives to the innermost enclosing Scope after AST span resolution instead of dropping them or leaking to `@scope.file`.
+- **Zero-Mode Multiline Signatures, Literal Masking & UTF-8 BOM (`src/adapter/zero.rs`, `src/scanner.rs`)**: Supported multi-line Python signatures with trailing comments and column-0 multiline docstrings in `melao`, skipped block/SQL comments before string masking, masked Go/JS/TS backtick literals, and stripped leading UTF-8 BOM (`\u{feff}`).
+- **Duplicate Graph Edge Deduplication (`src/render/text.rs`, `src/render/mermaid.rs`)**: Deduplicated repeated identical `@ref` edges between the same Scope pair in terminal trees and Mermaid link styles.
+
+### Added
+- **Expanded Automated Test Suite (`tests/integration_tests.rs`)**: Broadened test coverage to 25 unit and integration tests covering `hash --write` line-shift invariance, `@ref.ignore` scoping, `zero`-mode multiline/BOM edge cases, polyglot Rust/Go/TSX/lockfile validation, portable JSON/Markdown Atlas outputs, and sibling class `self.*` disambiguation.
+- **Cross-Vendor & Cross-Harness Empirical Benchmarks (`benchmarks/`, `docs/BENCHMARKS.md`)**: Added multi-model `encode/httpx` evaluations across `Claude Opus 5.5`, `Claude Sonnet 5.5` (`agy`), `GPT-6.1 Sol`, and `GPT-6 Astra` (`codex exec`) alongside `codex exec --json` telemetry support.
+
 ## [0.1.0] - 2026-11-15
 
 ### Added

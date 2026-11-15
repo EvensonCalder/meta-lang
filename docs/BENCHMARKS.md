@@ -1,4 +1,4 @@
-# Meta-lang (`mela`) Empirical Benchmarks (`v0.1.0`)
+# Meta-lang (`mela`) Empirical Benchmarks (`v0.1.1`)
 
 All 38 controlled benchmark evaluations and 5 brownfield onboarding runs documented below are archived with machine-readable telemetry and pass/fail verification grades in [`benchmarks/results/`](../benchmarks/results/). Reproduction scripts live under [`benchmarks/`](../benchmarks/).
 
