@@ -66,10 +66,10 @@ def parse_transcript(brain_root: Path, conversation_id: str) -> dict:
                 cmd = _unquote(args.get("CommandLine", ""))
                 if re.search(r"(^|\s|&&|\||;)(rg|grep)\b", cmd):
                     rg_calls += 1
-                if re.search(r"(^|\s|&&|\||;)mela\b", cmd):
+                if re.search(r"(^|\s|&&|\||;)melao?\b", cmd):
                     mela_calls += len(
                         re.findall(
-                            r"\bmela\s+(?:--root\s+\S+\s+)?(context|search|inspect|hash|check|status|graph)",
+                            r"\bmelao?\s+(?:--root\s+\S+\s+)?(context|search|inspect|explain|hash|check|status|graph)",
                             cmd,
                         )
                     ) or 1
@@ -110,10 +110,10 @@ def extract_codex_metrics(jsonl_file: Path, objects: list[dict]) -> dict:
                     read_cmds += 1
                 if re.search(r"(^|\s|&&|\||;|')(rg|grep)\b", cmd):
                     rg_calls += 1
-                if re.search(r"(^|\s|&&|\||;|')mela\b", cmd):
+                if re.search(r"(^|\s|&&|\||;|')melao?\b", cmd):
                     mela_calls += len(
                         re.findall(
-                            r"\bmela\s+(?:--root\s+\S+\s+)?(context|search|inspect|hash|check|status|graph)",
+                            r"\bmelao?\s+(?:--root\s+\S+\s+)?(context|search|inspect|explain|hash|check|status|graph)",
                             cmd,
                         )
                     ) or 1

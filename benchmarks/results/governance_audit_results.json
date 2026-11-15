@@ -1,0 +1,273 @@
+{
+  "results": [
+    {
+      "repo": "meta-lang",
+      "mela_strict_ok": true,
+      "melao_strict_ok": true,
+      "total_scopes": 22,
+      "span_parity": "22/22",
+      "hash_parity": "22/22",
+      "parity_pct": 100.0,
+      "parity_diffs": [],
+      "ref_deletion_recall": "27/43",
+      "ref_deletion_recall_pct": 62.8,
+      "ref_missed": [
+        {
+          "file": "src/adapter/mod.rs",
+          "line": 6,
+          "target": "core.config"
+        },
+        {
+          "file": "src/adapter/mod.rs",
+          "line": 7,
+          "target": "core.model"
+        },
+        {
+          "file": "src/adapter/treesitter.rs",
+          "line": 5,
+          "target": "core.model"
+        },
+        {
+          "file": "src/cli.rs",
+          "line": 11,
+          "target": "render.dispatch"
+        },
+        {
+          "file": "src/graph.rs",
+          "line": 4,
+          "target": "core.config"
+        },
+        {
+          "file": "src/graph.rs",
+          "line": 5,
+          "target": "core.index"
+        },
+        {
+          "file": "src/hash.rs",
+          "line": 4,
+          "target": "core.config"
+        },
+        {
+          "file": "src/index.rs",
+          "line": 5,
+          "target": "core.config"
+        },
+        {
+          "file": "src/render/mermaid.rs",
+          "line": 3,
+          "target": "core.graph"
+        },
+        {
+          "file": "src/render/mermaid.rs",
+          "line": 4,
+          "target": "core.model"
+        },
+        {
+          "file": "src/render/mod.rs",
+          "line": 4,
+          "target": "render.mermaid"
+        },
+        {
+          "file": "src/render/mod.rs",
+          "line": 5,
+          "target": "render.text"
+        },
+        {
+          "file": "src/render/text.rs",
+          "line": 3,
+          "target": "core.graph"
+        },
+        {
+          "file": "src/render/text.rs",
+          "line": 4,
+          "target": "core.model"
+        },
+        {
+          "file": "src/render/text.rs",
+          "line": 5,
+          "target": "core.validator"
+        },
+        {
+          "file": "src/validator.rs",
+          "line": 6,
+          "target": "core.index"
+        }
+      ],
+      "stale_propagation": "43/43",
+      "stale_propagation_pct": 100.0,
+      "latency_ms": {
+        "mela_check_strict": 56.8,
+        "melao_check_strict": 12.55,
+        "mela_search": 54.67
+      },
+      "label": "meta-lang (Rust, self-hosted)"
+    },
+    {
+      "repo": "auth_service",
+      "mela_strict_ok": true,
+      "melao_strict_ok": true,
+      "total_scopes": 7,
+      "span_parity": "7/7",
+      "hash_parity": "7/7",
+      "parity_pct": 100.0,
+      "parity_diffs": [],
+      "ref_deletion_recall": "3/3",
+      "ref_deletion_recall_pct": 100.0,
+      "ref_missed": [],
+      "stale_propagation": "3/3",
+      "stale_propagation_pct": 100.0,
+      "latency_ms": {
+        "mela_check_strict": 15.45,
+        "melao_check_strict": 11.92,
+        "mela_search": 14.17
+      },
+      "label": "examples/auth_service (Python)"
+    },
+    {
+      "repo": "ky",
+      "mela_strict_ok": true,
+      "melao_strict_ok": true,
+      "total_scopes": 36,
+      "span_parity": "36/36",
+      "hash_parity": "36/36",
+      "parity_pct": 100.0,
+      "parity_diffs": [],
+      "ref_deletion_recall": "36/39",
+      "ref_deletion_recall_pct": 92.3,
+      "ref_missed": [
+        {
+          "file": "source/core/Ky.ts",
+          "line": 604,
+          "target": "core.Ky.fetch"
+        },
+        {
+          "file": "source/core/Ky.ts",
+          "line": 607,
+          "target": "errors.ForceRetryError"
+        },
+        {
+          "file": "source/core/Ky.ts",
+          "line": 718,
+          "target": "errors.ForceRetryError"
+        }
+      ],
+      "stale_propagation": "38/38",
+      "stale_propagation_pct": 100.0,
+      "latency_ms": {
+        "mela_check_strict": 29.97,
+        "melao_check_strict": 25.96,
+        "mela_search": 34.25
+      },
+      "label": "sindresorhus/ky (TypeScript)"
+    },
+    {
+      "repo": "chi",
+      "mela_strict_ok": true,
+      "melao_strict_ok": true,
+      "total_scopes": 39,
+      "span_parity": "39/39",
+      "hash_parity": "39/39",
+      "parity_pct": 100.0,
+      "parity_diffs": [],
+      "ref_deletion_recall": "17/26",
+      "ref_deletion_recall_pct": 65.4,
+      "ref_missed": [
+        {
+          "file": "context.go",
+          "line": 13,
+          "target": "context.route_context"
+        },
+        {
+          "file": "context.go",
+          "line": 14,
+          "target": "context.lookup_param"
+        },
+        {
+          "file": "middleware/strip.go",
+          "line": 17,
+          "target": "mux.route_http"
+        },
+        {
+          "file": "mux.go",
+          "line": 25,
+          "target": "tree"
+        },
+        {
+          "file": "mux.go",
+          "line": 26,
+          "target": "context"
+        },
+        {
+          "file": "mux.go",
+          "line": 76,
+          "target": "context.reset"
+        },
+        {
+          "file": "mux.go",
+          "line": 511,
+          "target": "mux.serve_http"
+        },
+        {
+          "file": "mux.go",
+          "line": 514,
+          "target": "context.route_pattern"
+        },
+        {
+          "file": "tree.go",
+          "line": 163,
+          "target": "tree.add_child"
+        }
+      ],
+      "stale_propagation": "26/26",
+      "stale_propagation_pct": 100.0,
+      "latency_ms": {
+        "mela_check_strict": 21.74,
+        "melao_check_strict": 17.48,
+        "mela_search": 31.14
+      },
+      "label": "go-chi/chi (Go)"
+    },
+    {
+      "repo": "rust-audit",
+      "mela_strict_ok": true,
+      "melao_strict_ok": true,
+      "total_scopes": 37,
+      "span_parity": "37/37",
+      "hash_parity": "37/37",
+      "parity_pct": 100.0,
+      "parity_diffs": [],
+      "ref_deletion_recall": "23/27",
+      "ref_deletion_recall_pct": 85.2,
+      "ref_missed": [
+        {
+          "file": "src/engine.rs",
+          "line": 77,
+          "target": "traits.processor.summarize"
+        },
+        {
+          "file": "src/engine.rs",
+          "line": 82,
+          "target": "engine.chain_b"
+        },
+        {
+          "file": "src/engine.rs",
+          "line": 86,
+          "target": "engine.single_line_tail"
+        },
+        {
+          "file": "src/submod/mod.rs",
+          "line": 32,
+          "target": "engine.internal_step"
+        }
+      ],
+      "stale_propagation": "27/27",
+      "stale_propagation_pct": 100.0,
+      "latency_ms": {
+        "mela_check_strict": 12.35,
+        "melao_check_strict": 13.55,
+        "mela_search": 14.52
+      },
+      "label": "rust-audit (Rust adversarial fixture)"
+    }
+  ]
+}

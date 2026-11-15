@@ -79,13 +79,15 @@ Existing repositories do **not** need to be annotated all at once. Directories l
 
 ## Empirical Impact
 
-Across **38 controlled evaluations** on [`SWE-bench Pro V2`](https://github.com/scaleapi/SWE-bench_Pro-os) and [`encode/httpx`](https://github.com/encode/httpx) across **6 frontier models** (`Gemini 4 Hydrogen & Carbon`, `Claude Opus & Sonnet 5.5`, `Codex GPT-6.1 Sol & GPT-6 Astra`), every run passed 100% of held-out test suites (`100%` `mela check --strict` compliance) while `mela` typically reduced context churn and cold-start search overhead (per-run regressions are reported alongside the wins):
+Across **110 controlled evaluations** spanning [`go-chi/chi`](https://github.com/go-chi/chi) (Go), [`sindresorhus/ky`](https://github.com/sindresorhus/ky) (TypeScript), [`SWE-bench Pro V2`](https://github.com/scaleapi/SWE-bench_Pro-os), and [`encode/httpx`](https://github.com/encode/httpx) across **9 frontier & low-effort model configurations** (`GPT-6 Luna low/high`, `GPT-6.1 Sol`, `GPT-6 Astra`, `Gemini 4 Hydrogen / Argon / Carbon`, plus earlier `Claude 5.5` runs), every run passed **100% of held-out test suites (`110/110`)** and **100% of `mela` / `melao` `--strict` gates**. Across 5 repositories (`141` Scopes in Rust, Python, TypeScript, Go), pure-Rust `melao` (`12–26ms`) and Tree-sitter `mela` (`12–57ms`) achieved **100.0% span & `ScopeHash` parity (`141/141`)** and **100.0% stale `@ref` propagation recall (`137/137`)**, while `mela` caught `24/24` cross-scope call updates vs. `23/24` on zero-AST `melao` (per-run overheads on small localized tasks are reported alongside the wins):
+
+![3-Arm Go & TypeScript Benchmark & Trace Optimization](docs/assets/polyglot_3arm.svg)
 
 ![SWE-bench Pro V2 Benchmark](docs/assets/swebench_carbon.svg)
 
 ![encode/httpx & Trace-Guided Tuning](docs/assets/httpx_ab.svg)
 
-Full per-run tables, brownfield onboarding ROI, and trace-tuning notes are documented in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) (with reproducible scripts and raw telemetry under [`benchmarks/`](benchmarks/)).
+Full 3-arm per-run tables, 5-repository parity/fault-injection numbers, trace-driven optimization before/after results, and brownfield onboarding ROI are documented in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) (with reproducible scripts and raw telemetry under [`benchmarks/`](benchmarks/)).
 
 ---
 

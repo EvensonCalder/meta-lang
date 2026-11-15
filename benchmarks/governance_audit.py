@@ -227,7 +227,6 @@ def audit_repo(repo: Path, mela_bin: str, melao_bin: str, runs: int) -> dict:
 
     return {
         "repo": repo.name,
-        "path": str(repo),
         "mela_strict_ok": mela_strict.returncode == 0,
         "melao_strict_ok": melao_strict.returncode == 0,
         "total_scopes": len(all_ids),

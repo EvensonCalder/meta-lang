@@ -90,9 +90,11 @@ PROMPTS = {
 
 MELA_GUIDANCE_EDIT = (
     "\n\nNote: This repository is indexed with `mela` (available on PATH).\n"
-    "- Locate & understand in one pass: run `mela graph -i` or `mela search \"termA|termB|termC\"` (supports regex & `|` OR-alternation, returns Scope `file:start-end`, Intent, matched code lines, caller/callee `file:line`, and absolute `Root:` path) or `mela context <scope> --reverse`. Use the printed `Root:` path when calling file tools that require absolute paths.\n"
-    "- Zero-waste edit & sync: write any new `@scope` (with `@hash pending`) and `@ref` annotations together with your code edits, then run `mela hash --write`, update any reported stale caller `@ref` lines directly using the printed `line N:` snippets (without redundant file reads), verify `mela check --strict`, and run `./node_modules/.bin/tsc --project tsconfig.dist.json --noEmit` + your `ava` verification once."
+    "- Locate & understand in one pass: run `mela graph -i` or `mela search \"termA|termB|termC\"` (supports regex & `|` OR-alternation, returns Scope/symbol `file:start-end`, Intent, matched code lines, caller/callee `file:line`, and absolute `Root:` path) or `mela context <scope> --reverse`. Use the printed `Root:` path when calling file tools that require absolute paths.\n"
+    "- Zero-waste edit & sync: write any new `@scope` (with Intent + `@hash pending`) and `@ref` annotations together with your code edits -> run `./node_modules/.bin/tsc --project tsconfig.dist.json --noEmit` and your `ava` verification FIRST so code & types are settled -> run `mela hash --write` (do NOT chain `&& mela check --strict` yet) -> fix any printed scope-local hints or stale caller `@ref` lines directly from the printed `line N:` snippets -> run `mela check --strict` once at the end."
 )
+
+MELAO_GUIDANCE_EDIT = MELA_GUIDANCE_EDIT.replace("`mela`", "`melao`").replace("mela ", "melao ")
 
 K1_TESTS = r'''import test from 'ava';
 import ky, {
@@ -405,23 +407,43 @@ test('onRetry receives accurate state, reflects beforeRetry updates, skips ky.st
 '''
 
 
-def _changed_paths(ws: Path) -> list[str]:
-    diff_head = subprocess.run(
-        ["git", "diff", "--name-only", "HEAD"], cwd=ws, capture_output=True, text=True
-    ).stdout.splitlines()
-    diff_cached = subprocess.run(
-        ["git", "diff", "--name-only", "--cached"], cwd=ws, capture_output=True, text=True
-    ).stdout.splitlines()
-    untracked = subprocess.run(
-        ["git", "ls-files", "--others", "--exclude-standard"], cwd=ws, capture_output=True, text=True
-    ).stdout.splitlines()
-    return sorted({p.strip() for p in (diff_head + diff_cached + untracked) if p.strip()})
+import filecmp
+
+
+def _forbidden_paths(ws: Path, upstream_repo: Path) -> list[str]:
+    bad: set[str] = set()
+    skip_dirs = {".git", "node_modules", ".mela", ".deja", ".codex", ".claude", ".cursor", ".gemini"}
+
+    def walk_rel(base: Path) -> set[str]:
+        found: set[str] = set()
+        for root, dirs, files in os.walk(base):
+            dirs[:] = [d for d in dirs if d not in skip_dirs]
+            for fn in files:
+                rel = Path(root, fn).relative_to(base).as_posix()
+                found.add(rel)
+        return found
+
+    ws_files = walk_rel(ws)
+    up_files = walk_rel(upstream_repo)
+    for rel in sorted(ws_files | up_files):
+        if _is_allowed_ky_path(rel):
+            continue
+        p_ws = ws / rel
+        p_up = upstream_repo / rel
+        if p_ws.exists() != p_up.exists():
+            bad.add(rel)
+        elif p_ws.is_file() and p_up.is_file() and not filecmp.cmp(p_ws, p_up, shallow=False):
+            bad.add(rel)
+    return sorted(bad)
+
+
+HARNESS_DOT_PREFIXES = (".mela/", ".deja/", ".codex/", ".claude/", ".cursor/", ".gemini/")
 
 
 def _is_allowed_ky_path(rel_path: str) -> bool:
     return (
         rel_path.startswith("source/")
-        or rel_path.startswith(".mela/")
+        or rel_path.startswith(HARNESS_DOT_PREFIXES)
         or rel_path in {".melaignore", "DESIGN.md", "node_modules"}
     )
 
@@ -434,8 +456,7 @@ def grade_code_task(
     work_dir: Path,
 ) -> dict:
     t0 = time.monotonic()
-    changed_paths = _changed_paths(ws)
-    forbidden = [p for p in changed_paths if not _is_allowed_ky_path(p)]
+    forbidden = _forbidden_paths(ws, upstream_repo)
 
     mela_ok = None
     mela_strict_ok = None
@@ -521,17 +542,24 @@ def main() -> None:
         action="store_true",
         help="Include mela workflow guidance (mela check also runs automatically when the workspace contains .mela/)",
     )
+    parser.add_argument(
+        "--melao",
+        action="store_true",
+        help="Include melao (zero-AST lexical mode) workflow guidance",
+    )
     parser.add_argument("--task", choices=["k1", "k2"], help="Task ID to grade")
     parser.add_argument("--workspace", type=Path, help="Agent workspace directory")
     parser.add_argument("--upstream", type=Path, help="Clean sindresorhus/ky checkout at PINNED_COMMIT with node_modules")
     parser.add_argument("--response-json", type=Path, help="Optional path to agy --output-format json output")
     parser.add_argument("--response-text", type=Path, help="Optional path to plain-text final message file")
-    parser.add_argument("--mela-bin", default="mela", help="Path to mela binary")
+    parser.add_argument("--mela-bin", default="mela", help="Path to mela or melao binary")
     args = parser.parse_args()
 
     if args.print_prompt:
         base = PROMPTS[args.print_prompt]
-        if args.mela:
+        if args.melao:
+            base += MELAO_GUIDANCE_EDIT
+        elif args.mela:
             base += MELA_GUIDANCE_EDIT
         print(base)
         return
@@ -546,10 +574,15 @@ def main() -> None:
         if raw_lines:
             _ = json.loads(raw_lines[-1]).get("response", "")
 
-    work_dir = Path("/tmp/mela-bench2/verify-ky") / args.workspace.name
+    ws_slug = (
+        f"{args.workspace.parent.name}-{args.workspace.name}"
+        if args.workspace.name == "ws"
+        else args.workspace.name
+    )
+    work_dir = Path("/tmp/mela-bench2/verify-ky") / ws_slug
     mela_bin = (
         args.mela_bin
-        if (args.mela or (args.workspace / ".mela" / "config.toml").exists())
+        if (args.mela or args.melao or (args.workspace / ".mela" / "config.toml").exists())
         else None
     )
     result = grade_code_task(
