@@ -1,9 +1,9 @@
 // @scope.file core.validator
-// @hash sha256:0780a3871ea9deee
+// @hash sha256:7619e4d39fcacf42
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:878dc45e40321814
-// @ref default core.index sha256:de734949f7b34011
+// @ref default core.index sha256:e70ad746aa3fe75e
 // @ref default core.model sha256:d87ebfec75cd5120
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 
@@ -598,13 +598,35 @@ fn check_ast_calls(
                     .copied()
                     .filter(|s| s.span.file == call.file)
                     .collect();
-                // Narrow further to methods of the same enclosing class/type Scope if applicable
-                let class_prefix = caller_scope.parent.as_deref().unwrap_or(caller_id.as_str());
+                // Narrow further to methods of the same enclosing AST class/impl/struct or dot-namespace prefix
+                let enclosing_container = index
+                    .symbols
+                    .iter()
+                    .filter(|sym| {
+                        sym.file == call.file
+                            && matches!(
+                                sym.kind.as_str(),
+                                "class" | "impl" | "struct" | "trait" | "interface"
+                            )
+                            && sym.start_line <= call.line
+                            && call.line <= sym.end_line
+                    })
+                    .min_by_key(|sym| sym.end_line.saturating_sub(sym.start_line));
+                let class_prefix = caller_scope
+                    .parent
+                    .as_deref()
+                    .or_else(|| caller_id.rsplit_once('.').map(|(p, _)| p))
+                    .unwrap_or(caller_id.as_str());
                 let same_owner: Vec<&Scope> = same_file
                     .iter()
                     .copied()
                     .filter(|s| {
-                        s.id == class_prefix
+                        let in_same_ast_container = enclosing_container.is_some_and(|c| {
+                            s.span.start_line >= c.attr_start_line.min(c.start_line)
+                                && s.span.end_line <= c.end_line
+                        });
+                        in_same_ast_container
+                            || s.id == class_prefix
                             || s.id.starts_with(&format!("{class_prefix}."))
                             || s.parent.as_deref() == Some(class_prefix)
                     })

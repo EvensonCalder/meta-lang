@@ -74,7 +74,7 @@ Existing repositories do **not** need to be annotated all at once. Directories l
 
 ## Empirical Impact
 
-Across **29 controlled A/B evaluations** on [`SWE-bench Pro V2`](https://github.com/scaleapi/SWE-bench_Pro-os) and [`encode/httpx`](https://github.com/encode/httpx) (`Hydrogen` & `Carbon` models), every run passed 100% of official test suites while `mela` consistently reduced context churn and cold-start search overhead:
+Across **38 controlled evaluations** on [`SWE-bench Pro V2`](https://github.com/scaleapi/SWE-bench_Pro-os) and [`encode/httpx`](https://github.com/encode/httpx) across **6 frontier models** (`Gemini 4 Hydrogen & Carbon`, `Claude Opus & Sonnet 5.5`, `Codex GPT-6.1 Sol & GPT-6 Astra`), every run passed 100% of held-out test suites (`100%` `mela check --strict` compliance) while `mela` consistently reduced context churn and cold-start search overhead:
 
 ![SWE-bench Pro V2 Benchmark](docs/assets/swebench_carbon.svg)
 

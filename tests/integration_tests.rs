@@ -726,3 +726,377 @@ fn graph_expand_modes_render_intent_and_edge_rationales() {
     let full_dot = format_dot(&graph);
     assert!(full_dot.contains("Enforce spec.auth"));
 }
+
+#[test]
+fn hash_write_inserts_missing_hash_without_shifting_stale_caller_snippets() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let bin = env!("CARGO_BIN_EXE_mela");
+
+    let init_out = std::process::Command::new(bin)
+        .args(["--root", root.to_str().unwrap(), "init"])
+        .output()
+        .unwrap();
+    assert!(init_out.status.success());
+
+    // `pkg.leaf` has NO `@hash` line yet, so `mela hash --write` will INSERT `# @hash ...` on line 2,
+    // shifting `pkg.caller`'s `@ref` down by 1 line in the same file!
+    fs::write(
+        root.join("mod.py"),
+        r#"# @scope pkg.leaf
+# Normalize raw identifier token.
+def leaf(x: str) -> str:
+    return x.strip()
+
+# @scope pkg.caller
+# @hash pending
+# @ref default pkg.leaf sha256:1111222233334444
+# Forward normalized identifier.
+def caller(x: str) -> str:
+    return leaf(x)
+"#,
+    )
+    .unwrap();
+
+    let out = std::process::Command::new(bin)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--color",
+            "never",
+            "hash",
+            "--write",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+
+    // After inserting `# @hash ...` on line 2 of `pkg.leaf`, `pkg.caller`'s `@ref` is on line 9 (not 8)!
+    assert!(
+        stdout.contains("mod.py:9"),
+        "expected post-insertion stale location mod.py:9, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("line 9: # @ref default pkg.leaf sha256:1111222233334444"),
+        "expected exact post-insertion line 9 snippet, got:\n{stdout}"
+    );
+
+    // `.mela/cache.json` must already contain the freshly written `declared_hash` for `pkg.leaf`
+    let cache_raw = fs::read_to_string(root.join(".mela/cache.json")).unwrap();
+    let cache_json: serde_json::Value = serde_json::from_str(&cache_raw).unwrap();
+    assert!(
+        cache_json["scopes"]["pkg.leaf"]["declared_hash"].is_object(),
+        "expected .mela/cache.json to reflect newly written declared_hash: {cache_raw}"
+    );
+}
+
+#[test]
+fn ref_ignore_works_in_header_body_and_inline_without_leaking_to_file_scope() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let mut cfg = MelaConfig::default();
+    cfg.validation.unreferenced_call_severity = meta_lang::config::RuleSeverity::Error;
+
+    fs::write(
+        root.join("svc.py"),
+        r#"# @scope.file svc.module
+# @hash pending
+# Service module governing helper and callers.
+
+# @scope svc.audit_log
+# @hash pending
+# Emit structured audit event.
+def audit_log(msg: str) -> None:
+    pass
+
+# @scope svc.trace_span
+# @hash pending
+# Record telemetry span.
+def trace_span(name: str) -> None:
+    pass
+
+# @scope svc.exempt_caller
+# @hash pending
+# Handle health check while intentionally suppressing telemetry & audit refs.
+def exempt_caller() -> str:
+    # @ref.ignore audit_log
+    audit_log("ping")
+    trace_span("health")  # @ref.ignore trace_span
+    return "ok"
+
+# @scope svc.unexempt_caller
+# @hash pending
+# Business endpoint that forgot to declare @ref to audit_log.
+def unexempt_caller() -> str:
+    audit_log("mutate")
+    return "done"
+"#,
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+
+    let unref_diags: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnreferencedCall)
+        .collect();
+    assert_eq!(
+        unref_diags.len(),
+        1,
+        "expected exactly 1 UnreferencedCall (only in svc.unexempt_caller), got: {unref_diags:?}"
+    );
+    assert_eq!(
+        unref_diags[0].scope_id.as_deref(),
+        Some("svc.unexempt_caller")
+    );
+}
+
+#[test]
+fn zero_mode_handles_multiline_python_signatures_backticks_block_comments_and_bom() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    // 1. Multi-line Python signature with default `{}` + trailing comment + column-0 multiline SQL string
+    fs::write(
+        root.join("query.py"),
+        r#"# @scope db.build_query
+# @hash pending
+# Construct parameterized query with safe defaults.
+def build_query(
+    table: str,
+    filters: dict = {},
+) -> tuple[str, dict]:  # signature comment
+    sql = """
+SELECT id, name
+FROM items
+"""
+    return (sql.replace("items", table), filters)
+"#,
+    )
+    .unwrap();
+
+    // 2. UTF-8 BOM on line 1 + Go backtick raw literal + C block comment with triple quotes
+    fs::write(
+        root.join("template.go"),
+        "\u{feff}// @scope tpl.render\n// @hash pending\n// Render Go raw template safely.\n/* \"\"\" // @scope fake.in_block_comment */\nfunc Render() string {\n    raw := `\n// @scope fake.in_go_backtick\n// @ref missing.scope sha256:0000000000000000\n`\n    return raw\n}\n",
+    )
+    .unwrap();
+
+    let cfg_auto = MelaConfig::load_from_root(root, false).unwrap();
+    write_all_scope_hashes(root, &cfg_auto);
+
+    let idx_auto = ProjectIndex::build(root, &[], &cfg_auto).unwrap();
+    assert!(validate_project(&idx_auto, &cfg_auto, true).valid);
+
+    // `melao` (`zero` mode) must bind the exact same spans and produce identical ScopeHashes!
+    let cfg_zero = MelaConfig::load_from_root(root, true).unwrap();
+    let idx_zero = ProjectIndex::build(root, &[], &cfg_zero).unwrap();
+    assert_eq!(idx_zero.scopes.len(), 2);
+    assert!(!idx_zero.scopes.contains_key("fake.in_go_backtick"));
+    assert!(!idx_zero.scopes.contains_key("fake.in_block_comment"));
+    assert_eq!(
+        idx_auto.scopes["db.build_query"].computed_hash,
+        idx_zero.scopes["db.build_query"].computed_hash,
+        "mela and melao must compute identical ScopeHash on multi-line Python functions"
+    );
+    assert_eq!(
+        idx_auto.scopes["tpl.render"].computed_hash, idx_zero.scopes["tpl.render"].computed_hash,
+        "mela and melao must compute identical ScopeHash on UTF-8 BOM Go file"
+    );
+    assert!(validate_project(&idx_zero, &cfg_zero, true).valid);
+}
+
+#[test]
+fn polyglot_rust_go_tsx_and_lockfiles_validate_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1.0.210\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"dependencies": {"@types/node": "^20.11.5", "react": "18.3.1"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("go.mod"),
+        "module example.com/demo\n\ngo 1.22\n\nrequire (\n\tgithub.com/go-chi/chi/v5 v5.1.0\n)\n",
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("codec.rs"),
+        r#"// @scope codec.encode
+// @hash pending
+// @ref default cargo:serde@1.0
+// Serialize domain payload into canonical JSON.
+pub fn encode(input: &str) -> String {
+    input.to_string()
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("router.go"),
+        r#"package main
+
+// @scope api.router
+// @hash pending
+// @ref default go:github.com/go-chi/chi/v5@5.1
+// Mount HTTP routes onto chi mux.
+func NewRouter() string {
+    return "ok"
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("View.tsx"),
+        r#"// @scope ui.ProfileCard
+// @hash pending
+// @ref default npm:@types/node@20.11
+// @ref default react@18.3
+// Render interactive user profile TSX component.
+export const ProfileCard = (props: { name: string }) => {
+    return props.name;
+};
+"#,
+    )
+    .unwrap();
+
+    let cfg = MelaConfig::default();
+    write_all_scope_hashes(root, &cfg);
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+    assert!(
+        rep.valid,
+        "expected polyglot Rust+Go+TSX+manifests project to pass strict check: {rep:?}"
+    );
+    assert_eq!(idx.scopes.len(), 3);
+}
+
+#[test]
+fn cli_json_outputs_and_markdown_atlas_are_well_formed_and_portable() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("auth_service");
+    let bin = env!("CARGO_BIN_EXE_mela");
+
+    for args in [
+        vec!["status", "--format", "json"],
+        vec!["check", "--strict", "--format", "json"],
+        vec!["inspect", "api.get_my_profile", "--format", "json"],
+        vec!["context", "--format", "json"],
+        vec!["graph", "-i", "--format", "json"],
+    ] {
+        let out = std::process::Command::new(bin)
+            .arg("--root")
+            .arg(&root)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "CLI command {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("invalid JSON from {args:?}: {e}"));
+        assert!(parsed.is_object());
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let atlas_path = tmp.path().join("ARCHITECTURE.md");
+    let out = std::process::Command::new(bin)
+        .arg("--root")
+        .arg(&root)
+        .args(["graph", "-i", "-o"])
+        .arg(&atlas_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let atlas = fs::read_to_string(&atlas_path).unwrap();
+    assert!(atlas.contains("`src/api.py:7-17`"));
+    assert!(
+        !atlas.contains(root.to_str().unwrap()),
+        "exported Markdown Atlas must stay portable without host absolute paths"
+    );
+}
+
+#[test]
+fn sibling_sync_and_async_classes_disambiguate_self_method_calls() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let mut cfg = MelaConfig::default();
+    cfg.validation.unreferenced_call_severity = meta_lang::config::RuleSeverity::Error;
+
+    // Mirrors `httpx/_client.py`: `BaseClient`, `Client(BaseClient)`, and `AsyncClient(BaseClient)`
+    // live in the same file WITHOUT `@scope` on the outer classes themselves.
+    // `self.send` inside `Client.request` must resolve uniquely to `client.Client.send` (NOT ambiguous
+    // with `client.AsyncClient.send`), and inherited `self._build` must resolve to `client.BaseClient._build`!
+    fs::write(
+        root.join("client.py"),
+        r#"class BaseClient:
+    # @scope client.BaseClient._build
+    # @hash pending
+    # Build canonical redirect request.
+    def _build(self, url: str) -> str:
+        return url
+
+class Client(BaseClient):
+    # @scope client.Client.send
+    # @hash pending
+    # Dispatch synchronous request.
+    def send(self, url: str) -> str:
+        return self._build(url)
+
+    # @scope client.Client.request
+    # @hash pending
+    # Build and send synchronous request.
+    def request(self, url: str) -> str:
+        return self.send(url)
+
+class AsyncClient(BaseClient):
+    # @scope client.AsyncClient.send
+    # @hash pending
+    # Dispatch asynchronous request.
+    async def send(self, url: str) -> str:
+        return url
+"#,
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+
+    let unref: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnreferencedCall)
+        .collect();
+    assert_eq!(
+        unref.len(),
+        2,
+        "expected UnreferencedCall for both self._build and self.send (not ambiguous UnresolvedCall): {rep:?}"
+    );
+    assert!(
+        unref
+            .iter()
+            .any(|d| d.message.contains("client.Client.send"))
+    );
+    assert!(
+        unref
+            .iter()
+            .any(|d| d.message.contains("client.BaseClient._build"))
+    );
+}

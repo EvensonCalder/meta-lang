@@ -1,5 +1,5 @@
 // @scope.file core.scanner
-// @hash sha256:a44fbb7b3a090e3e
+// @hash sha256:d5a78cf4712f9744
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // Universal comment-directive scanner with literal/fence masking and custom tag prefixes.
@@ -21,6 +21,7 @@ pub struct LineSlice<'a> {
 pub struct FileScanResult {
     pub ignore_file: bool,
     pub ignored_lines: Vec<usize>,
+    pub ignored_calls: Vec<(usize, String)>,
     pub scopes: Vec<Scope>,
     pub references: Vec<Reference>,
     pub diagnostics: Vec<Diagnostic>,
@@ -80,6 +81,11 @@ fn parse_comment_line(
     tag_prefix: &str,
     in_block_comment: &mut Option<&'static str>,
 ) -> Option<ParsedComment> {
+    let line = if line_no == 1 {
+        line.strip_prefix('\u{feff}').unwrap_or(line)
+    } else {
+        line
+    };
     let trimmed_start = line.trim_start();
     let indent_len = line.len() - trimmed_start.len();
     let indent = &line[..indent_len];
@@ -382,6 +388,18 @@ pub fn scan_file_with_options(
                     lr.reference.intent = clean_intent_lines(&lr.intent_lines);
                     result.references.push(lr.reference);
                 }
+                if let Some(rest) = trimmed.strip_prefix("@ref.ignore")
+                    && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+                {
+                    for sym in rest
+                        .split([',', ' ', '\t'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        result.ignored_calls.push((slice.line_no, sym.to_string()));
+                    }
+                    continue;
+                }
                 if let Some(rest) = trimmed.strip_prefix("@ref")
                     && !rest.starts_with('.')
                     && let Some(r) = parse_ref_directive(
@@ -591,16 +609,34 @@ pub fn scan_file_with_options(
                 continue;
             }
 
-            if let Some(directive_rest) = trimmed.strip_prefix("@ref.ignore") {
-                let sym = directive_rest.trim().to_string();
-                if !sym.is_empty()
-                    && let Some(active) = active_header_or_enclosing_scope_mut(
+            if let Some(directive_rest) = trimmed.strip_prefix("@ref.ignore")
+                && (directive_rest.is_empty() || directive_rest.starts_with(char::is_whitespace))
+            {
+                if let Some(active) = active_header_scope_mut(
+                    &mut pending_header_scope,
+                    &mut explicit_stack,
+                    &mut file_scopes,
+                ) {
+                    active.scope.header_end_line = slice.line_no;
+                    if active.scope.boundary_style == BoundaryStyle::HeaderAttached {
+                        active.scope.span.end_line = slice.line_no;
+                        active.scope.span.end_byte = slice.end_byte;
+                    }
+                }
+                for sym in directive_rest
+                    .split([',', ' ', '\t'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    result.ignored_calls.push((slice.line_no, sym.to_string()));
+                    if let Some(active) = active_header_or_enclosing_scope_mut(
                         &mut pending_header_scope,
                         &mut explicit_stack,
                         &mut file_scopes,
-                    )
-                {
-                    active.scope.ignored_calls.push(sym);
+                    ) && !active.scope.ignored_calls.iter().any(|x| x == sym)
+                    {
+                        active.scope.ignored_calls.push(sym.to_string());
+                    }
                 }
                 continue;
             }

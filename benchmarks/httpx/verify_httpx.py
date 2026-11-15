@@ -4,7 +4,7 @@
 Reproducible Evaluation & Verification Suite for Meta-lang on `encode/httpx`.
 
 Upstream Repository : https://github.com/encode/httpx
-Pinned Commit       : 878f12fcc140c5f979ce19897d3f203c742b6ce7
+Pinned Commit       : b5addb64f0161ff6bfe94c124ef76f6a1fba5254
 Scope Configuration : Core source `httpx/**/*.py` (tests/ and docs/ ignored)
 
 Tasks:
@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 UPSTREAM_REPO = "https://github.com/encode/httpx.git"
-PINNED_COMMIT = "878f12fcc140c5f979ce19897d3f203c742b6ce7"
+PINNED_COMMIT = "b5addb64f0161ff6bfe94c124ef76f6a1fba5254"
 
 PROMPTS = {
     "h1": (
@@ -93,14 +93,14 @@ PROMPTS = {
 
 MELA_GUIDANCE_READONLY = (
     "\n\nNote: This repository is indexed with `mela` (available on PATH).\n"
-    "- Start with `mela context` or `mela search \"termA|termB|termC\"` (supports regex & `|` OR-alternation, returns exact Scope `file:start-end`, Intent, matched code lines, caller/callee `file:line`, and absolute `Root:` path) to locate exact line ranges before calling `read_file`.\n"
-    "- Use the printed `Root:` path when calling file tools that require absolute paths. Do NOT modify any files."
+    "- Start with `mela graph -i` (full topology with `file:start-end`, 1-line Intent, edge rationale, and `Root:` path) or `mela search \"termA|termB|termC\"` (supports regex & `|` OR-alternation across Scopes and untracked AST symbols) to pinpoint exact line ranges before calling `read_file`.\n"
+    "- Use the printed `Root:` path when calling file tools that require absolute paths, and read only targeted `StartLine`..`EndLine` spans. Do NOT modify any files."
 )
 
 MELA_GUIDANCE_EDIT = (
     "\n\nNote: This repository is indexed with `mela` (available on PATH).\n"
-    "- Locate & understand in one pass: use `mela search \"termA|termB|termC\"` (supports regex & `|` OR-alternation, returns Scope `file:start-end`, Intent, matched code lines, caller/callee `file:line`, and absolute `Root:` path) or `mela context` / `mela context <scope> --reverse`. Use the printed `Root:` path when calling file tools that require absolute paths.\n"
-    "- Zero-waste edit & sync: write any new `@scope` (with `@hash pending`) and `@ref` annotations together with your code edits, then run `mela hash --write`, update any reported stale caller `@ref` lines directly using the printed `line N:` snippets (without redundant file reads), verify `mela check`, and run your `pytest` verification once."
+    "- Locate & understand in one pass: run `mela graph -i` or `mela search \"termA|termB|termC\"` (supports regex & `|` OR-alternation, returns Scope `file:start-end`, Intent, matched code lines, caller/callee `file:line`, and absolute `Root:` path) or `mela context <scope> --reverse`. Use the printed `Root:` path when calling file tools that require absolute paths.\n"
+    "- Zero-waste edit & sync: write any new `@scope` (with `@hash pending`) and `@ref` annotations together with your code edits, then run `mela hash --write`, update any reported stale caller `@ref` lines directly using the printed `line N:` snippets (without redundant file reads), verify `mela check --strict`, and run your `pytest` verification once."
 )
 
 H2_TESTS = r'''
@@ -324,7 +324,7 @@ def grade_h1(ws: Path, response_text: str) -> dict:
         "q3_requires_body_flags": "requires_request_body" in low and "requires_response_body" in low,
         "q3_digest_challenge_cache": ("_last_challenge" in low or "_nonce_count" in low or "challenge" in low) and "digestauth" in low,
         "q4_timeout_as_dict_keys": all(k in low for k in ("connect", "read", "write", "pool")) and "_set_timeout" in low,
-        "q5_multidecoder_reversed": "reversed" in low and "multidecoder" in low,
+        "q5_multidecoder_reversed": "reverse" in low and "multidecoder" in low,
         "q5_raw_deflate_max_wbits": "max_wbits" in low and ("first_attempt" in low or "zlib.error" in low),
     }
     citations = re.findall(r"httpx/[a-z0-9_/]+\.py:\d+", response_text)
@@ -401,6 +401,7 @@ def main() -> None:
     parser.add_argument("--workspace", type=Path, help="Agent workspace directory")
     parser.add_argument("--upstream", type=Path, help="Clean encode/httpx checkout at PINNED_COMMIT")
     parser.add_argument("--response-json", type=Path, help="Path to agy --output-format json output")
+    parser.add_argument("--response-text", type=Path, help="Path to plain-text final message file (e.g. codex exec -o)")
     parser.add_argument("--python", default=sys.executable, help="Python interpreter with pytest + httpx deps")
     parser.add_argument("--mela-bin", default="mela", help="Path to mela binary")
     args = parser.parse_args()
@@ -412,12 +413,15 @@ def main() -> None:
         print(base)
         return
 
-    if not args.task or not args.workspace or not args.response_json:
-        parser.error("--task, --workspace, and --response-json are required for grading")
+    if not args.task or not args.workspace or (not args.response_json and not args.response_text):
+        parser.error("--task, --workspace, and (--response-json or --response-text) are required for grading")
 
-    raw_lines = [l for l in args.response_json.read_text().splitlines() if l.strip().startswith("{")]
-    payload = json.loads(raw_lines[-1])
-    resp = payload.get("response", "")
+    if args.response_text:
+        resp = args.response_text.read_text(errors="replace")
+    else:
+        raw_lines = [l for l in args.response_json.read_text().splitlines() if l.strip().startswith("{")]
+        payload = json.loads(raw_lines[-1])
+        resp = payload.get("response", "")
 
     if args.task == "h1":
         result = grade_h1(args.workspace, resp)

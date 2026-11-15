@@ -1,5 +1,5 @@
 // @scope.file render.mermaid
-// @hash sha256:0d9e2cb485bcd5ed
+// @hash sha256:c8ca8672676e09cf
 // @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.model sha256:d87ebfec75cd5120
 // Exports graph topologies to Mermaid, Graphviz DOT, and Markdown architecture atlases.
@@ -74,7 +74,28 @@ pub fn format_mermaid(graph: &GraphData) -> String {
     }
 
     let mut stale_edge_indices: Vec<usize> = Vec::new();
-    for (edge_idx, e) in graph.edges.iter().enumerate() {
+    let mut emitted_idx: usize = 0;
+    let mut seen_mmd_edges: BTreeSet<(&str, &str, u8, bool, &str)> = BTreeSet::new();
+    for e in &graph.edges {
+        let kind_code = match e.kind {
+            RelationKind::Contains => 0,
+            RelationKind::Implements => 1,
+            RelationKind::Depends => 2,
+        };
+        let reason_key = if graph.expand != GraphExpand::None {
+            e.intent.trim()
+        } else {
+            ""
+        };
+        if !seen_mmd_edges.insert((
+            e.from.as_str(),
+            e.to.as_str(),
+            kind_code,
+            e.stale,
+            reason_key,
+        )) {
+            continue;
+        }
         let from = sanitize_id(&e.from);
         let to = sanitize_id(&e.to);
         let reason_suffix = if graph.expand != GraphExpand::None && !e.intent.trim().is_empty() {
@@ -91,7 +112,7 @@ pub fn format_mermaid(graph: &GraphData) -> String {
                 let _ = writeln!(out, "  {from} -.->|\"implements{reason_suffix}\"| {to}");
             }
             (RelationKind::Implements, true) => {
-                stale_edge_indices.push(edge_idx);
+                stale_edge_indices.push(emitted_idx);
                 let _ = writeln!(
                     out,
                     "  {from} -.->|\"implements:STALE{reason_suffix}\"| {to}"
@@ -101,10 +122,11 @@ pub fn format_mermaid(graph: &GraphData) -> String {
                 let _ = writeln!(out, "  {from} -->|\"ref{reason_suffix}\"| {to}");
             }
             (RelationKind::Depends, true) => {
-                stale_edge_indices.push(edge_idx);
+                stale_edge_indices.push(emitted_idx);
                 let _ = writeln!(out, "  {from} ==>|\"ref:STALE{reason_suffix}\"| {to}");
             }
         }
+        emitted_idx += 1;
     }
 
     let _ = writeln!(

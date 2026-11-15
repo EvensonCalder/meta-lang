@@ -1,21 +1,22 @@
 # Meta-lang (`mela`) Empirical Benchmarks (`v0.1.0`)
 
-All 28 symmetric A/B benchmark evaluations and 4 brownfield onboarding runs documented below are archived with machine-readable telemetry and pass/fail verification grades in [`benchmarks/results/`](../benchmarks/results/). Reproduction scripts live under [`benchmarks/`](../benchmarks/).
+All 38 controlled benchmark evaluations and 5 brownfield onboarding runs documented below are archived with machine-readable telemetry and pass/fail verification grades in [`benchmarks/results/`](../benchmarks/results/). Reproduction scripts live under [`benchmarks/`](../benchmarks/).
 
 ---
 
 ## 1. Executive Summary
 
-We evaluated **Meta-lang (`mela` `v0.1.0`)** against an unassisted baseline (`nomela`) across **two real-world benchmarks**, **three programming languages** (Python, Go, Go+TypeScript), and **two frontier agent models** (`Hydrogen` = `gemini-4-hydrogen-medium`, `Carbon` = `gemini-4-carbon-medium`) via isolated `agy chat` sessions:
+We evaluated **Meta-lang (`mela` `v0.1.0`)** against an unassisted baseline (`nomela`) across **two real-world benchmarks**, **three programming languages** (Python, Go, Go+TypeScript), **six frontier models**, and **two agent harnesses** (`agy` with `Gemini 4 Hydrogen`, `Gemini 4 Carbon`, `Claude Opus 5.5`, `Claude Sonnet 5.5`; and `codex exec` with `GPT-6.1 Sol` and `GPT-6 Astra`):
 
 1. **`SWE-bench Pro V2`** (Scale AI open-source subset, 12 A/B runs across `navidrome/navidrome`, `flipt-io/flipt`, and `ansible/ansible` — 35,000+ files).
-2. **`encode/httpx`** (pinned commit `878f12fcc140c5f979ce19897d3f203c742b6ce7`, 16 A/B runs): Four software engineering tasks spanning Cold-Start Architecture Comprehension (`H1`), 29-signature Cross-Module Parameter Threading (`H2`), Internal Contract Breaking Changes (`H3`), and Sync/Async Deduplication Refactoring (`H4`).
+2. **`encode/httpx`** (pinned commit `b5addb64f0161ff6bfe94c124ef76f6a1fba5254`, 26 runs across 6 models): Four software engineering tasks spanning Cold-Start Architecture Comprehension (`H1`), 29-signature Cross-Module Parameter Threading (`H2`), Internal Contract Breaking Changes (`H3`), and Sync/Async Deduplication Refactoring (`H4`).
 
 ### Headline Findings
 
 | Dimension | Key Empirical Result (`mela` vs. Unassisted Baseline) |
 |---|---|
-| **Task Correctness & Governance** | **100% pass rate** across all 28 held-out test suites (`16/16` on `httpx`, `12/12` on `SWE-bench Pro V2`), with **100% `mela check --strict` compliance** on every `mela` run (`nomela` left an untracked scratch artifact in `httpx-h2-carb-nomela`). |
+| **Task Correctness & Governance** | **100% pass rate** across all 38 held-out test suites (`26/26` on `httpx`, `12/12` on `SWE-bench Pro V2`), with **100% `mela check --strict` compliance** on every `mela` run across all 6 models (`nomela` left an untracked scratch artifact in `httpx-h2-carb-nomela`). |
+| **Cross-Vendor Generalization (`Claude 5.5` & `Codex GPT-6`)** | On `Claude Opus 5.5` (`H3`), `mela` cut **cached context by -31.1%**, **output tokens by -16.9%**, **steps by -26.7% (`15 -> 11`)**, **wall time by -20.7% (`33.4s -> 26.5s`)**, and **1st-edit step by -25.0% (`8 -> 6`)**. On `codex exec`, both `GPT-6.1 Sol` and `GPT-6 Astra` completed `H3` + `mela check --strict` in **only 5–6 shell commands** (`<920` output tokens). |
 | **SWE-bench Pro V2 (`Carbon`)** | Across all 3 repositories (`navidrome`, `flipt`, `ansible`), `mela` reduced **cumulative cached context tokens by -35.5% (`-10.57M` tokens: `29.78M -> 19.21M`)**, saved **631 seconds (`-13.6%`)** of wall-clock runtime, and reached its **first code edit earlier in 3/3 repos** (including **`218 -> 116` steps [-46.8%]** on 35k-file `ansible` and **`-30.9%` fresh input tokens / `-34.8%` runtime** on `navidrome`). |
 | **SWE-bench Pro V2 (`Hydrogen`)** | Cut `flipt` wall-clock runtime by **-33.1% (`377.1s -> 252.4s`)** with **-50.0% `read_file` calls (`18 -> 9`)**, reduced `navidrome` thinking tokens by **-34.7%**, and cut `ansible` fresh input tokens by **-6.8%**. |
 | **Contract Change & Refactoring (`httpx` `H3` & `H4`, `Carbon`)** | On internal contract modification (`H3`), `mela` cut **fresh input tokens by -29.4%**, **cached context by -39.1%**, **wall-clock time by -48.8% (`253.7s -> 130.0s`)**, and **`rg` calls to `0`**. On refactoring (`H4`), `mela` cut **fresh input tokens by -24.3%**, **cached context by -47.8%**, and **`read_file` calls by -33.3%**. |
@@ -59,7 +60,7 @@ Dataset: [`scaleapi/SWE-bench_Pro-os`](https://github.com/scaleapi/SWE-bench_Pro
 
 ![encode/httpx & Cross-Repo Efficiency](assets/httpx_ab.svg)
 
-Pinned commit: `878f12fcc140c5f979ce19897d3f203c742b6ce7` (selective `httpx/_*.py` onboarding, `tests/` & `docs/` excluded via `.melaignore` so agents cannot leak test expectations during implementation).
+Pinned commit: `b5addb64f0161ff6bfe94c124ef76f6a1fba5254` (selective `httpx/_*.py` onboarding, `tests/` & `docs/` excluded via `.melaignore` so agents cannot leak test expectations during implementation).
 
 | Task | Engineering Scenario | Model | `nomela` (Fresh In / Cache / Time) | `mela` (Fresh In / Cache / Time) | Key Delta & Outcome |
 |---|---|---|---|---|---|
@@ -74,25 +75,47 @@ Pinned commit: `878f12fcc140c5f979ce19897d3f203c742b6ce7` (selective `httpx/_*.p
 
 ---
 
-## 4. Brownfield Onboarding Cost & Amortization (`non-mela -> mela`)
+## 4. Cross-Vendor & Cross-Harness Generalization (`Claude 5.5` & `Codex GPT-6`)
 
-Using `mela init --ignore ...` + `mela prompt --bootstrap` (`Hydrogen`), existing repositories were selectively onboarded without touching tests, docs, or generated code:
+To verify that `mela` generalizes cleanly across model families and agent harnesses without vendor-specific tuning, we ran an independent brownfield onboarding of `encode/httpx` (`b5addb64f0`) using `Claude Sonnet 5.5` (`33` Scopes, `20` `@ref`s, `0` warnings under both `mela check --strict` and `melao check --strict`), followed by controlled runs across **`Claude Opus 5.5`** and **`Claude Sonnet 5.5`** (`agy`), plus **`GPT-6.1 Sol`** and **`GPT-6 Astra`** (`codex exec`):
 
-| Repository | Selective Governed Scope | One-Time Onboarding Tokens (`Hydrogen`) | Wall Time | Break-Even Amortization |
-|---|---|---:|---:|---|
-| `navidrome/navidrome` | Core Go playback/scanner/cache slice (`23` scopes, `14` refs) | `113,701` in (`135,127` total) | 258.6s | **~1.6 `Carbon` tasks** (`70.2k` fresh + `2.68M` cached saved per task) |
-| `flipt-io/flipt` | Core Go storage/evaluation/server slice (`28` scopes, `19` refs) | `141,026` in (`164,897` total) | 291.7s | **~1 `Carbon` task** (`3.27M` cached tokens saved on first task) |
-| `ansible/ansible` (35k files) | Core `lib/ansible` templating/vars/playbook slice (`42` scopes, `24` refs) | `109,628` in (`129,886` total) | 345.6s | **~2.7 `Carbon` tasks** (`40.6k` fresh + `4.63M` cached saved per task) |
-| `encode/httpx` | Full `httpx/_*.py` runtime library (`39` scopes, `38` refs) | `260,342` in (`306,869` total) | 1,274.3s | Amortized across ongoing cross-module maintenance (`H1`–`H4`) |
+| Task | Model (`Harness`) | Arm | Verification | Fresh In / Out / Cache | Steps (`1st Edit`) | `read` / `rg` / `mela` | Wall Time |
+|---|---|---|---|---:|---:|---:|---:|
+| **`H1`** | `Claude Opus 5.5` (`agy`) | `nomela` | 10/10 PASS | 36,055 / 6,004 / 127,450 | 18 (`—`) | 8 / 4 / 0 | 54.9s |
+| **`H1`** | `Claude Opus 5.5` (`agy`) | **`mela`** | **10/10 PASS** | 40,011 / **5,200 (-13.4%)** / 190,921 | 19 (`—`) | **6 (-25.0%)** / 4 / 1 | 55.5s |
+| **`H3`** | `Claude Opus 5.5` (`agy`) | `nomela` | 35/35 PASS | 14,809 / 2,698 / 107,033 | 15 (`8`) | 4 / 3 / 0 | 33.4s |
+| **`H3`** | `Claude Opus 5.5` (`agy`) | **`mela`** | **35/35 PASS + `mela --strict`** | **14,662 (-1.0%)** / **2,243 (-16.9%)** / **73,726 (-31.1%)** | **11 (-26.7%)** (**`6` [-25.0%]**) | 4 / **1 (-66.7%)** / 4 | **26.5s (-20.7%)** |
+| **`H3`** | `Claude Sonnet 5.5` (`agy`) | `nomela` | 35/35 PASS | 12,427 / 2,016 / 84,867 | 11 (`5`) | 3 / 3 / 0 | 22.4s |
+| **`H3`** | `Claude Sonnet 5.5` (`agy`) | **`mela`** | **35/35 PASS + `mela --strict`** | 18,394 / **1,771 (-12.2%)** / **73,307 (-13.6%)** | **10 (-9.1%)** (`6`) | 2 / **2 (-33.3%)** / 5 | **22.1s (-1.3%)** |
+| **`H4`** | `Claude Sonnet 5.5` (`agy`) | `nomela` | 121/121 PASS | 13,408 / 2,883 / 73,365 | 13 (`7`) | 2 / 1 / 0 | 25.0s |
+| **`H4`** | `Claude Sonnet 5.5` (`agy`) | **`mela`** | **121/121 PASS + `mela --strict`** | 24,251 / 3,017 / 100,933 | 13 (`9`) | 3 / **0 (-100%)** / 4 | 41.8s |
+| **`H3`** | `GPT-6.1 Sol` (`codex exec`) | **`mela`** | **35/35 PASS + `mela --strict`** | 19,793 / **915** / 84,608 | **6 cmds** (`4`) | 2 / **0** / 3 | — |
+| **`H3`** | `GPT-6 Astra` (`codex exec`) | **`mela`** | **35/35 PASS + `mela --strict`** | 19,816 / **887** / 84,224 | **5 cmds** (`4`) | 2 / 1 / 3 | — |
+
+> **Zero-Waste Shell Workflow on `Codex GPT-6`**: Both `GPT-6.1 Sol` and `GPT-6 Astra` immediately ran `mela search "_build_redirect_request|_send_handling_redirects"`, read only the exact ~150 target lines (`480-525`, `1000-1055`, `1750-1802`) out of the 2,000-line `httpx/_client.py`, applied the edit + `mela hash --write`, updated the 3 stale `@ref` lines directly from `mela`'s printed `line N:` snippets without re-reading the file, and passed `mela check --strict` + `pytest` in **5–6 total commands**.
 
 ---
 
-## 5. CLI Design Decisions Grounded in Agent Traces
+## 5. Brownfield Onboarding Cost & Amortization (`non-mela -> mela`)
 
-Inspecting step-level `transcript.jsonl` trajectories informed five core CLI design choices in `mela` `v0.1.0`:
+Using `mela init --ignore ...` + `mela prompt --bootstrap`, existing repositories were selectively onboarded without touching tests, docs, or generated code:
+
+| Repository | Selective Governed Scope | Onboarding Model & Tokens | Wall Time | Break-Even Amortization |
+|---|---|---:|---:|---|
+| `navidrome/navidrome` | Core Go playback/scanner/cache slice (`23` scopes, `14` refs) | `Hydrogen`: `113,701` in (`135,127` total) | 258.6s | **~1.6 `Carbon` tasks** (`70.2k` fresh + `2.68M` cached saved per task) |
+| `flipt-io/flipt` | Core Go storage/evaluation/server slice (`28` scopes, `19` refs) | `Hydrogen`: `141,026` in (`164,897` total) | 291.7s | **~1 `Carbon` task** (`3.27M` cached tokens saved on first task) |
+| `ansible/ansible` (35k files) | Core `lib/ansible` templating/vars/playbook slice (`42` scopes, `24` refs) | `Hydrogen`: `109,628` in (`129,886` total) | 345.6s | **~2.7 `Carbon` tasks** (`40.6k` fresh + `4.63M` cached saved per task) |
+| `encode/httpx` | Full `httpx/_*.py` runtime library (`33`–`39` scopes, `20`–`38` refs) | `Sonnet 5.5`: **`79,010` in** / `Hydrogen`: `260,342` in | **112.5s** / 1,274.3s | Amortized across ongoing cross-module maintenance (`H1`–`H4`) |
+
+---
+
+## 6. CLI Design Decisions Grounded in Agent Traces
+
+Inspecting step-level `transcript.jsonl` trajectories informed six core CLI design choices in `mela` `v0.1.0`:
 
 1. **Filesystem Walk-Time Pruning (`src/index.rs`)**: Static `include`/`exclude` prefixes and `.melaignore` directories are pruned before descending, keeping `mela check` under `50ms` even on 35,000-file monorepos (`ansible`).
-2. **`Root: /abs/path` Header (`src/render/text.rs`, `src/cli.rs`)**: Eliminates agent relative-path `read_file` errors (`8 -> 0` on `httpx-h1`).
-3. **Actionable `line N:` Stale `@ref` Snippets (`src/validator.rs`, `src/cli.rs`)**: `mela hash --write` and `mela check` emit the exact raw `@ref` line (`line 64: # @ref default ...`) plus the target's 1-line Intent, allowing agents to update verified `@ref` hashes via `edit_file` without redundant `read_file` round-trips.
-4. **Regex Alternation & Untracked AST Symbol Search (`src/cli.rs`)**: Agents naturally query `mela search "foo|bar|_helper"`; supporting regex alternation and untracked AST symbols eliminates wasted fallback `rg` invocations (`H3` & `H4` `Carbon` dropped to `0` `rg` calls).
-5. **Compact Default Overview (`1800` tokens) & High-Fan-In Edge Capping**: Prevents `mela context` and `mela search` from dumping thousands of tokens on core utility scopes.
+2. **`Root: /abs/path` Header + Portable `file:start-end` Spans (`src/render/`, `src/cli.rs`)**: Every `mela graph` (`-i` expands Intent + edge rationale), `context`, `search`, and `inspect` output prints the absolute repository root once while keeping every Scope/reference span portable (`file:start-end`), eliminating agent relative-path `read_file` errors (`8 -> 0` on `httpx-h1`).
+3. **Actionable `line N:` Stale `@ref` Snippets (`src/validator.rs`, `src/cli.rs`)**: `mela hash --write` rebuilds line indices after inserting missing `@hash` headers and emits the exact post-write `@ref` line (`line 64: # @ref default ...`), allowing agents to update verified `@ref` hashes without redundant `read_file` round-trips.
+4. **Sibling Class `self.*` / `this.*` Disambiguation (`src/validator.rs`)**: Scoped methods inside sibling classes in the same file (such as `Client.send` vs `AsyncClient.send` in `httpx/_client.py`) resolve `self.*` calls to the enclosing AST class/impl container first before falling back to inherited file-level targets, preventing false ambiguity diagnostics under `mela check --strict`.
+5. **Regex Alternation & Untracked AST Symbol Search (`src/cli.rs`)**: Agents naturally query `mela search "foo|bar|_helper"`; supporting regex alternation and untracked AST symbols eliminates wasted fallback `rg` invocations (`H3` & `H4` dropped to `0` `rg` calls on `Carbon`, `Sonnet 5.5`, and `GPT-6.1 Sol`).
+6. **Compact Default Overview (`1800` tokens) & High-Fan-In Edge Capping**: Prevents `mela context` and `mela search` from dumping thousands of tokens on core utility scopes.

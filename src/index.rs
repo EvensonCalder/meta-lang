@@ -1,10 +1,10 @@
 // @scope.file core.index
-// @hash sha256:de734949f7b34011
+// @hash sha256:e70ad746aa3fe75e
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.model sha256:d87ebfec75cd5120
-// @ref default core.scanner sha256:a44fbb7b3a090e3e
+// @ref default core.scanner sha256:d5a78cf4712f9744
 // @ref default core.hash sha256:82f629547c921cc9
 // @ref default core.external sha256:a7e6c2f61660cea8
 // @ref default adapter.dispatch sha256:56280bd3dcfe8284
@@ -124,7 +124,17 @@ impl ProjectIndex {
                 );
             }
 
-            // Re-bind Reference.source_scope & DetectedCall.enclosing_scope to innermost enclosing Scope
+            // Re-bind Reference.source_scope, ignored_calls & DetectedCall.enclosing_scope to innermost enclosing Scope
+            for s in &mut scan.scopes {
+                s.ignored_calls.clear();
+            }
+            for (line_no, sym) in &scan.ignored_calls {
+                if let Some(s) = find_innermost_scope_mut(&mut scan.scopes, *line_no)
+                    && !s.ignored_calls.contains(sym)
+                {
+                    s.ignored_calls.push(sym.clone());
+                }
+            }
             for r in &mut scan.references {
                 r.source_scope =
                     find_innermost_scope(&scan.scopes, r.span.start_line).map(|s| s.id.clone());
@@ -380,6 +390,13 @@ struct CacheSummary<'a> {
 fn find_innermost_scope(scopes: &[Scope], line: usize) -> Option<&Scope> {
     scopes
         .iter()
+        .filter(|s| s.span.start_line <= line && line <= s.span.end_line)
+        .min_by_key(|s| s.span.end_line.saturating_sub(s.span.start_line))
+}
+
+fn find_innermost_scope_mut(scopes: &mut [Scope], line: usize) -> Option<&mut Scope> {
+    scopes
+        .iter_mut()
         .filter(|s| s.span.start_line <= line && line <= s.span.end_line)
         .min_by_key(|s| s.span.end_line.saturating_sub(s.span.start_line))
 }

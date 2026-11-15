@@ -1,8 +1,8 @@
 // @scope.file render.text
-// @hash sha256:bbc649455635ea41
+// @hash sha256:d8d495944944c014
 // @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.model sha256:d87ebfec75cd5120
-// @ref default core.validator sha256:0780a3871ea9deee
+// @ref default core.validator sha256:7619e4d39fcacf42
 // Terminal renderer for check diagnostics, compact context views, inspect, and trees.
 
 use std::collections::{BTreeSet, HashMap};
@@ -566,10 +566,13 @@ fn render_tree_node(
 
     let mut children_edges: Vec<(&str, &str, bool, &str, &str)> = Vec::new();
     if depth < graph.max_depth {
+        let mut seen_child_edges: BTreeSet<(&str, &str, bool, &str)> = BTreeSet::new();
         for e in &graph.edges {
             match e.kind {
                 RelationKind::Contains if e.from == node_id => {
-                    children_edges.push((&e.to, "contains", e.stale, e.intent.as_str(), ""));
+                    if seen_child_edges.insert((e.to.as_str(), "contains", e.stale, "")) {
+                        children_edges.push((&e.to, "contains", e.stale, e.intent.as_str(), ""));
+                    }
                 }
                 RelationKind::Implements if e.to == node_id => {
                     let parent_also_implements = node_map
@@ -582,7 +585,14 @@ fn render_tree_node(
                                     && pe.to == node_id
                             })
                         });
-                    if !parent_also_implements {
+                    if !parent_also_implements
+                        && seen_child_edges.insert((
+                            e.from.as_str(),
+                            "realized-by",
+                            e.stale,
+                            e.intent.trim(),
+                        ))
+                    {
                         children_edges.push((
                             &e.from,
                             "realized-by",
@@ -592,7 +602,15 @@ fn render_tree_node(
                         ));
                     }
                 }
-                RelationKind::Depends if e.from == node_id => {
+                RelationKind::Depends
+                    if e.from == node_id
+                        && seen_child_edges.insert((
+                            e.to.as_str(),
+                            "calls",
+                            e.stale,
+                            e.intent.trim(),
+                        )) =>
+                {
                     children_edges.push((
                         &e.to,
                         "calls",

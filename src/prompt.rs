@@ -1,5 +1,5 @@
 // @scope.file core.prompt
-// @hash sha256:2ef3117dc9457feb
+// @hash sha256:4aa7bb61c9f13388
 // @implements spec.brownfield sha256:44849078acd64d96
 // Renders localized (`en`/`zh`) workflow prompts (`mela prompt` and `--bootstrap`).
 
@@ -160,15 +160,14 @@ You can place `{pfx}ref` either **grouped in the Scope header** (ideal when a fu
 ## 4. Standard CLI Workflow
 
 1. **Explore Surgically (Save Tokens)**:
-   - Run `{bin} context --depth 2` (architecture overview) or `{bin} search <keyword>` (find relevant Scopes by ID, file, or Intent) BEFORE broad `grep` or full-file reads.
-   - `{bin} context` and `{bin} search` report exact `file:start_line-end_line` spans: read only those targeted line ranges (`StartLine`..`EndLine`) instead of loading entire large files!
+   - Run `{bin} graph -i` (topology + `file:start-end` + 1-line Intent/reason), `{bin} context` (architecture overview), or `{bin} search "termA|termB"` (case-insensitive regex & `|` alternation across Scopes and untracked AST symbols) BEFORE broad `grep` or full-file reads.
+   - `{bin} graph`, `{bin} context`, and `{bin} search` emit workspace `Root:` plus exact `file:start-end` spans: read only those targeted line ranges (`StartLine`..`EndLine`) instead of loading entire large files.
    - Drill into callers/impact with `{bin} context <scope> --reverse` or `{bin} inspect <s1> [<s2>...]`.
 2. **Create Code**: Write implementation + Scope Intent + `{pfx}ref` -> run `{bin} hash --write` -> fill in any newly created target hashes -> run `{bin} check`.
-3. **Modify Existing Code**:
+3. **Modify Existing Code (Zero-Waste Sync)**:
    - Edit code and update Scope Intent if behavior, design, or invariants changed.
-   - Run `{bin} hash --write` to refresh the modified Scope's hash and view affected callers.
-   - Inspect affected callers (`{bin} context <scope> --reverse` if not already in context), verify call correctness and call Intent, and update each caller's Reference Hash.
-   - Run `{bin} check` until zero errors remain.
+   - Run `{bin} hash --write` to refresh the modified Scope's hash; `{bin}` prints affected callers with exact `line N:` `{pfx}ref` snippets.
+   - Verify caller compatibility (`{bin} context <scope> --reverse` if not already in context), update each stale `{pfx}ref` hash directly (using the printed `line N:` snippet without redundant file reads), and run `{bin} check` until zero errors remain.
 "#,
         project_name = cfg.project.name,
         bin = bin_name,
@@ -254,8 +253,8 @@ fn render_prompt_zh(cfg: &MelaConfig, bin_name: &str) -> String {
 
 ## 2. 标准 CLI 工作流
 
-1. 理解架构：`{bin} context --depth 2`、`{bin} status`、`{bin} inspect <s1> [<s2>...]`、`{bin} context <scope> --reverse`
-2. 更新自身 Hash：`{bin} hash --write`
+1. 理解架构与精确定位：`{bin} graph -i`（拓扑 + `file:start-end` + 意图摘要）、`{bin} context`、`{bin} search "foo|bar"`（支持正则与 `|` 或匹配）、`{bin} context <scope> --reverse`
+2. 更新自身 Hash 并定位下游：`{bin} hash --write`（直接输出下游过期 `{pfx}ref` 所在 `line N:` 原文，审阅兼容性后可直接更新而无需重复读整文件）
 3. 规范校验：`{bin} check`
 "#,
         project_name = cfg.project.name,

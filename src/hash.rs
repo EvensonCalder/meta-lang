@@ -3,7 +3,7 @@
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.model sha256:d87ebfec75cd5120
-// @ref default core.scanner sha256:a44fbb7b3a090e3e
+// @ref default core.scanner sha256:d5a78cf4712f9744
 // Deterministic `Normalize` + `ScopeHash` engine and bottom-up Scope `@hash` writer.
 
 use sha2::{Digest, Sha256};

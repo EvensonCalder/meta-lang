@@ -73,6 +73,10 @@ def parse_transcript(brain_root: Path, conversation_id: str) -> dict:
                             cmd,
                         )
                     ) or 1
+                if re.search(r"(write_text\(|open\([^)]*['\"]w['\"]|sed\s+-i|perl\s+-[a-z]*i)", cmd):
+                    edit_calls += 1
+                    if first_edit_step is None:
+                        first_edit_step = step_idx
 
     return {
         "steps": total_steps,
@@ -85,11 +89,69 @@ def parse_transcript(brain_root: Path, conversation_id: str) -> dict:
     }
 
 
+def extract_codex_metrics(jsonl_file: Path, objects: list[dict]) -> dict:
+    usage = {}
+    commands = 0
+    read_cmds = 0
+    edit_calls = 0
+    first_edit_step = None
+    rg_calls = 0
+    mela_calls = 0
+
+    for obj in objects:
+        if obj.get("type") == "turn.completed":
+            usage = obj.get("usage", {}) or usage
+        elif obj.get("type") == "item.completed":
+            item = obj.get("item", {}) or {}
+            if item.get("type") == "command_execution":
+                commands += 1
+                cmd = str(item.get("command", ""))
+                if re.search(r"(^|\s|&&|\||;|')(sed\s+-n|cat|head|tail|rtk\s+read)\b", cmd):
+                    read_cmds += 1
+                if re.search(r"(^|\s|&&|\||;|')(rg|grep)\b", cmd):
+                    rg_calls += 1
+                if re.search(r"(^|\s|&&|\||;|')mela\b", cmd):
+                    mela_calls += len(
+                        re.findall(
+                            r"\bmela\s+(?:--root\s+\S+\s+)?(context|search|inspect|hash|check|status|graph)",
+                            cmd,
+                        )
+                    ) or 1
+                if re.search(r"(write_text\(|open\([^)]*['\"]w['\"]|sed\s+-i|perl\s+-[a-z]*i|apply_patch)", cmd):
+                    edit_calls += 1
+                    if first_edit_step is None:
+                        first_edit_step = commands
+
+    total_in = usage.get("input_tokens", 0)
+    cached_in = usage.get("cached_input_tokens", 0)
+    uncached_in = max(0, total_in - cached_in)
+    out_tok = usage.get("output_tokens", 0)
+    return {
+        "run": jsonl_file.stem,
+        "harness": "codex-exec",
+        "cli_status": "completed" if usage else "incomplete",
+        "input_tokens": uncached_in,
+        "output_tokens": out_tok,
+        "cache_read_tokens": cached_in,
+        "total_tokens": total_in + out_tok,
+        "steps": commands,
+        "read_file_calls": read_cmds,
+        "relative_path_errors": 0,
+        "edit_calls": edit_calls,
+        "first_edit_step": first_edit_step,
+        "rg_calls": rg_calls,
+        "mela_calls": mela_calls,
+    }
+
+
 def extract_run_metrics(json_file: Path, brain_root: Path) -> dict:
     raw_lines = [l for l in json_file.read_text().splitlines() if l.strip().startswith("{")]
     if not raw_lines:
         return {"run": json_file.stem, "status": "EMPTY"}
-    data = json.loads(raw_lines[-1])
+    objects = [json.loads(l) for l in raw_lines]
+    if objects[0].get("type") == "thread.started":
+        return extract_codex_metrics(json_file, objects)
+    data = objects[-1]
     usage = data.get("usage", {})
     cid = data.get("conversation_id", "")
     trace = parse_transcript(brain_root, cid) if cid else {}

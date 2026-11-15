@@ -8,12 +8,12 @@ For full analysis, methodology, and tool-call trace optimization case studies, s
 
 ## Directory Layout
 
-- [`httpx/verify_httpx.py`](httpx/verify_httpx.py) — Prompts and held-out `pytest` / rubric verifiers for `encode/httpx` (`878f12fcc140c5f979ce19897d3f203c742b6ce7`) across cold-start comprehension (`H1`), cross-module feature propagation (`H2`), breaking internal contract evolution (`H3`), and sync/async deduplication refactoring (`H4`).
+- [`httpx/verify_httpx.py`](httpx/verify_httpx.py) — Prompts and held-out `pytest` / rubric verifiers for `encode/httpx` (`b5addb64f0161ff6bfe94c124ef76f6a1fba5254`) across cold-start comprehension (`H1`), cross-module feature propagation (`H2`), breaking internal contract evolution (`H3`), and sync/async deduplication refactoring (`H4`).
 - [`swebench_pro_v2/manifest.json`](swebench_pro_v2/manifest.json) — Pinned upstream repositories, base commits, and selective brownfield `mela` onboarding statistics for our `scaleapi/SWE-bench_Pro-os` (`v2/tasks/`) multi-language subset (`navidrome`, `flipt`, `ansible`).
 - [`swebench_pro_v2/verify_swebench.py`](swebench_pro_v2/verify_swebench.py) — Standalone verifier that applies official `tests/test_patch.patch` onto a clean checkout overlaid with agent source edits, runs the official test harness, and verifies `mela check`.
-- [`collect_telemetry.py`](collect_telemetry.py) — Extracts token breakdown (`input`, `output`, `thinking`, `cache_read`, `total`), wall-clock time, and step-level tool-call telemetry (`read_file` count, relative-path errors, `rg` calls, `mela` calls, first-edit step) from headless `agy --output-format json` runs.
+- [`collect_telemetry.py`](collect_telemetry.py) — Extracts token breakdown (`input`, `output`, `thinking`, `cache_read`, `total`), wall-clock time, and step-level tool-call telemetry (`read_file` count, relative-path errors, `rg` calls, `mela` calls, first-edit step) from headless `agy --output-format json` and `codex exec --json` runs.
 - [`plot_benchmarks.py`](plot_benchmarks.py) — Generates deterministic SVG charts (`docs/assets/swebench_carbon.svg`, `docs/assets/httpx_ab.svg`) directly from `results/*.json`.
-- [`results/`](results/) — Archived telemetry and official verifier outputs across `gemini-4-hydrogen-medium` and `gemini-4-carbon-medium`.
+- [`results/`](results/) — Archived telemetry and official verifier outputs across `Gemini 4 Hydrogen/Carbon`, `Claude Opus 5.5 / Sonnet 5.5` (`agy`), and `GPT-6.1 Sol / GPT-6 Astra` (`codex exec`).
 
 ---
 
@@ -24,9 +24,11 @@ For full analysis, methodology, and tool-call trace optimization case studies, s
 cargo build --release
 export PATH="$PWD/target/release:$PATH"
 
-# 2. Clone encode/httpx at the pinned commit
+# 2. Clone encode/httpx at the pinned commit and install test dependencies
 git clone https://github.com/encode/httpx.git /tmp/httpx-upstream
-git -C /tmp/httpx-upstream checkout 878f12fcc140c5f979ce19897d3f203c742b6ce7
+git -C /tmp/httpx-upstream checkout b5addb64f0161ff6bfe94c124ef76f6a1fba5254
+python3 -m venv /tmp/httpx-venv
+/tmp/httpx-venv/bin/pip install -e "/tmp/httpx-upstream[http2]" pytest trio trustme uvicorn "chardet<6"
 
 # 3. Bootstrap selective mela index on core httpx/ source (ignoring tests/ and docs/)
 git clone --shared /tmp/httpx-upstream /tmp/httpx-mela-base

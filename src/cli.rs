@@ -1,13 +1,13 @@
 // @scope.file cli.dispatch
-// @hash sha256:dab085db2efe1115
+// @hash sha256:40a2f0f59c90b9d1
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:878dc45e40321814
-// @ref default core.index sha256:de734949f7b34011
+// @ref default core.index sha256:e70ad746aa3fe75e
 // @ref default core.hash sha256:82f629547c921cc9
-// @ref default core.validator sha256:0780a3871ea9deee
+// @ref default core.validator sha256:7619e4d39fcacf42
 // @ref default core.graph sha256:7e052bc07e29715d
-// @ref default core.prompt sha256:2ef3117dc9457feb
+// @ref default core.prompt sha256:4aa7bb61c9f13388
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`).
 
@@ -1341,28 +1341,29 @@ fn cmd_hash(
     format: BasicFormat,
     p: Painter,
 ) -> Result<()> {
-    let index = ProjectIndex::build(root, &[], cfg)?;
+    let mut index = ProjectIndex::build(root, &[], cfg)?;
 
-    let selected: Vec<&Scope> = if filter_scopes.is_empty() {
-        index.scopes.values().collect()
-    } else {
-        let mut list = Vec::new();
+    let prev_declared: BTreeMap<String, Option<String>> = index
+        .scopes
+        .iter()
+        .map(|(id, s)| (id.clone(), s.declared_hash.as_ref().map(|d| d.raw.clone())))
+        .collect();
+
+    if !filter_scopes.is_empty() {
         for id in filter_scopes {
-            match index.scopes.get(id) {
-                Some(s) => list.push(s),
-                None => bail!("scope `{id}` not found in project"),
+            if !index.scopes.contains_key(id) {
+                bail!("scope `{id}` not found in project");
             }
         }
-        list
-    };
+    }
 
     // Group scopes to write by file
     let mut updated_ids = BTreeSet::new();
     if write {
         let mut by_file: BTreeMap<&str, Vec<&Scope>> = BTreeMap::new();
-        for s in &selected {
-            if !s.hash_matches() {
-                by_file.entry(s.span.file.as_str()).or_default().push(*s);
+        for s in index.scopes.values() {
+            if (filter_scopes.is_empty() || filter_scopes.contains(&s.id)) && !s.hash_matches() {
+                by_file.entry(s.span.file.as_str()).or_default().push(s);
             }
         }
         for (rel_file, scopes_in_file) in by_file {
@@ -1382,19 +1383,32 @@ fn cmd_hash(
                 }
             }
         }
+        // Rebuild index when files changed so post-insertion line numbers & `.mela/cache.json` stay exact
+        if !updated_ids.is_empty() {
+            index = ProjectIndex::build(root, &[], cfg)?;
+        }
     }
+
+    let selected: Vec<&Scope> = if filter_scopes.is_empty() {
+        index.scopes.values().collect()
+    } else {
+        filter_scopes
+            .iter()
+            .filter_map(|id| index.scopes.get(id))
+            .collect()
+    };
 
     let mut file_lines_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut entries = Vec::new();
     let mut total_stale_callers = 0usize;
     for s in &selected {
-        let was_matching = s.hash_matches();
         let updated = updated_ids.contains(&s.id);
+        let original_decl = prev_declared.get(&s.id).cloned().flatten();
         let status = if updated {
             "updated"
-        } else if was_matching {
+        } else if s.hash_matches() {
             "up-to-date"
-        } else if s.declared_hash.is_none() {
+        } else if original_decl.is_none() {
             "missing"
         } else {
             "modified"
@@ -1435,7 +1449,7 @@ fn cmd_hash(
             id: s.id.clone(),
             file: s.span.file.clone(),
             line: s.span.start_line,
-            declared_hash: s.declared_hash.as_ref().map(|d| d.raw.clone()),
+            declared_hash: original_decl,
             computed_hash: s.computed_hash.clone(),
             status: status.to_string(),
             updated,

@@ -1,11 +1,11 @@
 // @scope.file adapter.zero
-// @hash sha256:0f4e27a2cddb69f0
+// @hash sha256:4a4844ca070930d4
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default core.scanner sha256:a44fbb7b3a090e3e
+// @ref default core.scanner sha256:d5a78cf4712f9744
 // Language-agnostic `melao` fallback block resolver without Tree-sitter grammars.
 
 use crate::adapter::AdapterAnalysis;
-use crate::scanner::split_lines_with_offsets;
+use crate::scanner::{byte_is_masked, split_lines_with_offsets};
 
 pub fn analyze(_rel_path: &str, _source: &str) -> AdapterAnalysis {
     AdapterAnalysis {
@@ -29,25 +29,51 @@ pub fn fallback_block_end(source: &str, header_end_line: usize) -> Option<(usize
     }
     let idx = start_idx?;
     let first_line = lines[idx].text;
-    let trimmed = first_line.trim();
+    let base_indent = indent_width(first_line);
 
-    // Case 1: Indentation-delimited block (e.g., Python `def ...:` / `class ...:`)
-    if trimmed.ends_with(':') {
-        let base_indent = indent_width(first_line);
-        let mut last_line_no = lines[idx].line_no;
-        let mut last_end_byte = lines[idx].end_byte;
-        for l in &lines[idx + 1..] {
+    // Case 1: Indentation-delimited block (single-line or multi-line Python `def (...) -> T:` / `class ...:`)
+    let mut sig_paren_depth: i32 = 0;
+    let mut sig_brace_depth: i32 = 0;
+    let mut colon_sig_end: Option<usize> = None;
+    for (offset, l) in lines[idx..].iter().take(20).enumerate() {
+        let clean = strip_strings_simple(l.text);
+        let clean_trimmed = clean.trim_end();
+        for ch in clean_trimmed.chars() {
+            match ch {
+                '(' | '[' => sig_paren_depth += 1,
+                ')' | ']' => sig_paren_depth -= 1,
+                '{' => sig_brace_depth += 1,
+                '}' => sig_brace_depth -= 1,
+                _ => {}
+            }
+        }
+        if sig_paren_depth <= 0 && sig_brace_depth <= 0 && clean_trimmed.ends_with(':') {
+            colon_sig_end = Some(idx + offset);
+            break;
+        }
+        if sig_paren_depth <= 0 && (sig_brace_depth > 0 || clean_trimmed.ends_with(';')) {
+            break;
+        }
+    }
+
+    if let Some(sig_end_idx) = colon_sig_end {
+        let str_ranges = extract_zero_multiline_string_ranges(source);
+        let mut last_line_no = lines[sig_end_idx].line_no;
+        let mut last_end_byte = lines[sig_end_idx].end_byte;
+        for l in &lines[sig_end_idx + 1..] {
             if l.text.trim().is_empty() {
                 continue;
             }
-            if indent_width(l.text) > base_indent {
+            if byte_is_masked(l.start_byte, &str_ranges, false)
+                || indent_width(l.text) > base_indent
+            {
                 last_line_no = l.line_no;
                 last_end_byte = l.end_byte;
             } else {
                 break;
             }
         }
-        if last_line_no > lines[idx].line_no {
+        if last_line_no > lines[sig_end_idx].line_no {
             return Some((last_line_no, last_end_byte));
         }
     }
@@ -160,7 +186,7 @@ pub fn extract_markdown_fence_ranges(source: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// Lightweight multiline string literal detector (`"""..."""`, `'''...'''`, and Rust `r#*"..."#*`)
+/// Lightweight multiline string literal detector (`"""..."""`, `'''...'''`, `` `...` ``, and Rust `r#*"..."#*`)
 /// used when running in language-agnostic `zero` mode (`melao`).
 pub fn extract_zero_multiline_string_ranges(source: &str) -> Vec<(usize, usize)> {
     let bytes = source.as_bytes();
@@ -168,8 +194,37 @@ pub fn extract_zero_multiline_string_ranges(source: &str) -> Vec<(usize, usize)>
     let mut i = 0;
 
     while i < bytes.len() {
-        // Skip single-line comments so quotes inside comments don't open fake multiline strings
-        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+        // Skip C-style block comments `/* ... */` and HTML comments `<!-- ... -->`
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if i + 3 < bytes.len() && &bytes[i..i + 4] == b"<!--" {
+            i += 4;
+            while i + 2 < bytes.len() {
+                if &bytes[i..i + 3] == b"-->" {
+                    i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        // Skip single-line comments (`//`, `--`, `#`) so quotes inside comments don't open fake multiline strings
+        if (bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/')
+            || (bytes[i] == b'-'
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'-'
+                && !(i + 2 < bytes.len() && bytes[i + 2] == b'>'))
+        {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
@@ -201,6 +256,21 @@ pub fn extract_zero_multiline_string_ranges(source: &str) -> Vec<(usize, usize)>
                 }
                 if bytes[i] == q && bytes[i + 1] == q && bytes[i + 2] == q {
                     i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            ranges.push((start, i.min(bytes.len())));
+            continue;
+        }
+
+        // Backtick raw/template literals `` `...` `` (Go, JS, TS)
+        if bytes[i] == b'`' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'`' {
+                    i += 1;
                     break;
                 }
                 i += 1;
