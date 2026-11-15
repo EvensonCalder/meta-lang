@@ -801,3 +801,61 @@ fn graph_text_renders_upward_and_focused_callers_without_false_cycles() {
     assert!(both_text.contains("implements -> spec.auth"), "{both_text}");
     assert!(!both_text.contains("[cycle]"), "{both_text}");
 }
+
+#[test]
+fn search_indexes_inner_symbols_camelcase_and_explain_alias() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("auth");
+    copy_dir(&auth_example(), &root);
+    fs::write(
+        root.join("src/module_file.py"),
+        "# @scope.file mod.helpers\n\
+         # @hash pending\n\
+         # Shared helper utilities.\n\
+         \n\
+         def parse_call_target(raw_name: str) -> str:\n\
+         \x20   return raw_name.strip()\n",
+    )
+    .unwrap();
+    let hw = run(MELA, &root, &["hash", "--write"]);
+    assert!(hw.status.success(), "{}", stderr(&hw));
+
+    // camelCase query `parseCallTarget` finds `parse_call_target` inside `@scope.file` with exact span
+    let out = run(
+        MELA,
+        &root,
+        &["--color", "never", "search", "parseCallTarget"],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains("mod.helpers"), "{s}");
+    assert!(
+        s.contains("symbol: [fn] parse_call_target @ src/module_file.py:5-6"),
+        "{s}"
+    );
+
+    // Quoted multi-word query with soft-AND fallback still surfaces best partial match instead of 0 hits
+    let partial = run(
+        MELA,
+        &root,
+        &[
+            "--color",
+            "never",
+            "search",
+            "verifyToken nonexistentKeywordXyz",
+        ],
+    );
+    assert!(partial.status.success(), "{}", stderr(&partial));
+    let ps = stdout(&partial);
+    assert!(ps.contains("auth.verify_token"), "{ps}");
+    assert!(ps.contains("partial matches"), "{ps}");
+
+    // `explain` alias works identically to `inspect`
+    let exp = run(
+        MELA,
+        &root,
+        &["--color", "never", "explain", "auth.verify_token"],
+    );
+    assert!(exp.status.success(), "{}", stderr(&exp));
+    assert!(stdout(&exp).contains("auth.verify_token"));
+}

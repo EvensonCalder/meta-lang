@@ -1,5 +1,5 @@
 // @scope.file cli.dispatch
-// @hash sha256:03743ea208ae7d20
+// @hash sha256:cea43163c6a23942
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:878dc45e40321814
@@ -210,6 +210,7 @@ pub enum Commands {
     },
 
     /// Inspect detailed metadata, Intent, hierarchy, and references of one or more Scopes
+    #[command(visible_alias = "explain")]
     Inspect {
         /// Scope identity (or multiple Scope identities) to inspect
         #[arg(required = true, num_args = 1..)]
@@ -1422,9 +1423,13 @@ struct SearchHit {
     hash: String,
     intent: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    matched_symbols: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     matched_lines: Vec<String>,
     callers: Vec<String>,
     callees: Vec<String>,
+    #[serde(skip)]
+    matched_groups: usize,
     #[serde(skip)]
     rank_score: usize,
 }
@@ -1435,6 +1440,76 @@ struct UntrackedSearchHit {
     location: String,
     matched_lines: Vec<String>,
     rank_score: usize,
+}
+
+fn split_identifier_words(s: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = s.chars().collect();
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if c == '_' || c == '-' {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if i > 0 && c.is_ascii_uppercase() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if (prev.is_ascii_lowercase()
+                || prev.is_ascii_digit()
+                || (prev.is_ascii_uppercase() && next_lower))
+                && !cur.is_empty()
+            {
+                words.push(std::mem::take(&mut cur));
+            }
+        }
+        cur.push(c.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+fn expand_identifier_regex_branch(part: &str) -> String {
+    let is_ident = part.len() >= 3
+        && part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !is_ident {
+        return part.to_string();
+    }
+    let words = split_identifier_words(part);
+    if words.len() >= 2 {
+        let flex = words
+            .iter()
+            .map(|w| regex::escape(w))
+            .collect::<Vec<_>>()
+            .join("[_-]?");
+        format!("(?:{}|{flex})", regex::escape(part))
+    } else {
+        part.to_string()
+    }
+}
+
+fn expand_raw_search_terms(terms: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in terms {
+        let t = raw.trim();
+        let has_regex_meta = t.contains([
+            '|', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '^', '$', '\\',
+        ]);
+        if !has_regex_meta && t.chars().any(char::is_whitespace) {
+            for sub in t.split_whitespace() {
+                out.push(sub.to_string());
+            }
+        } else {
+            out.push(raw.clone());
+        }
+    }
+    out
 }
 
 enum QueryGroup {
@@ -1448,11 +1523,15 @@ impl QueryGroup {
         if trimmed.is_empty() {
             return None;
         }
-        let alts: Vec<String> = trimmed
+        let raw_parts: Vec<&str> = trimmed
             .split('|')
-            .map(|part| part.trim().to_lowercase())
+            .map(str::trim)
             .filter(|part| !part.is_empty())
             .collect();
+        if raw_parts.is_empty() {
+            return None;
+        }
+        let alts: Vec<String> = raw_parts.iter().map(|part| part.to_lowercase()).collect();
         let build = |pattern: &str| {
             regex::RegexBuilder::new(pattern)
                 .case_insensitive(true)
@@ -1461,19 +1540,14 @@ impl QueryGroup {
                 .ok()
                 .filter(|re| !re.is_match(""))
         };
+        let expanded_branches: Vec<String> = raw_parts
+            .iter()
+            .map(|part| expand_identifier_regex_branch(part))
+            .collect();
         // Patterns matching the empty string (e.g. a trailing `foo|`) would match every Scope.
-        let regex = build(trimmed).or_else(|| {
-            let non_empty: Vec<&str> = trimmed
-                .split('|')
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .collect();
-            if non_empty.is_empty() {
-                None
-            } else {
-                build(&non_empty.join("|"))
-            }
-        });
+        let regex = build(&expanded_branches.join("|"))
+            .or_else(|| build(&raw_parts.join("|")))
+            .or_else(|| build(trimmed));
         match regex {
             Some(re) => Some(Self::Regex { re, alts }),
             None if !alts.is_empty() => Some(Self::LiteralAlts(alts)),
@@ -1506,7 +1580,8 @@ fn cmd_search(
     format: BasicFormat,
     p: Painter,
 ) -> Result<()> {
-    let groups: Vec<QueryGroup> = terms
+    let expanded_terms = expand_raw_search_terms(terms);
+    let groups: Vec<QueryGroup> = expanded_terms
         .iter()
         .filter_map(|t| QueryGroup::compile(t))
         .collect();
@@ -1519,28 +1594,85 @@ fn cmd_search(
     let index = ProjectIndex::build(root, &[], cfg)?;
 
     let mut file_lines_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let scopes_by_file: BTreeMap<String, Vec<&Scope>> = {
-        let mut map: BTreeMap<String, Vec<&Scope>> = BTreeMap::new();
+    let scopes_by_file: BTreeMap<&str, Vec<&Scope>> = {
+        let mut map: BTreeMap<&str, Vec<&Scope>> = BTreeMap::new();
         for s in index.scopes.values() {
-            map.entry(s.span.file.clone()).or_default().push(s);
+            map.entry(s.span.file.as_str()).or_default().push(s);
         }
         map
     };
+    let symbols_by_file: BTreeMap<&str, Vec<&crate::model::AstSymbol>> = {
+        let mut map: BTreeMap<&str, Vec<&crate::model::AstSymbol>> = BTreeMap::new();
+        for sym in &index.symbols {
+            map.entry(sym.file.as_str()).or_default().push(sym);
+        }
+        map
+    };
+    let (outgoing_by_scope, incoming_by_scope) = {
+        let mut out_map: BTreeMap<&str, Vec<&crate::model::GraphEdge>> = BTreeMap::new();
+        let mut in_map: BTreeMap<&str, Vec<&crate::model::GraphEdge>> = BTreeMap::new();
+        for e in &index.edges {
+            out_map.entry(e.from.as_str()).or_default().push(e);
+            in_map.entry(e.to.as_str()).or_default().push(e);
+        }
+        (out_map, in_map)
+    };
 
-    let mut hits = Vec::new();
+    let all_alts: Vec<&str> = groups
+        .iter()
+        .flat_map(|g| g.alts().iter().map(String::as_str))
+        .collect();
+
+    let mut full_hits = Vec::new();
+    let mut partial_hits = Vec::new();
     for s in index.scopes.values() {
-        let refs_text: String = index
-            .edges
+        let out_edges = outgoing_by_scope
+            .get(s.id.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let refs_text: String = out_edges
             .iter()
-            .filter(|e| e.from == s.id)
             .map(|e| format!("{} {}", e.to, e.intent))
             .collect::<Vec<_>>()
             .join(" ");
+
+        let siblings = scopes_by_file
+            .get(s.span.file.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let my_len = s.span.end_line.saturating_sub(s.span.start_line);
+
+        let inner_symbols: Vec<&crate::model::AstSymbol> = symbols_by_file
+            .get(s.span.file.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(|sym| {
+                s.span.start_line <= sym.start_line
+                    && sym.end_line <= s.span.end_line
+                    && !(s.symbol_name.as_deref() == Some(sym.name.as_str())
+                        && sym.end_line == s.span.end_line)
+                    && !siblings.iter().any(|other| {
+                        other.id != s.id
+                            && other.span.start_line <= sym.start_line
+                            && sym.end_line <= other.span.end_line
+                            && other.span.end_line.saturating_sub(other.span.start_line) < my_len
+                    })
+            })
+            .collect();
+        let inner_sym_names: String = inner_symbols
+            .iter()
+            .map(|sym| sym.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+
         let meta_hay = format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {}",
             s.id,
             s.span.file,
             s.symbol_name.as_deref().unwrap_or(""),
+            inner_sym_names,
             s.intent,
             refs_text
         );
@@ -1552,11 +1684,6 @@ fn cmd_search(
                     .map(|src| src.lines().map(str::to_string).collect())
                     .unwrap_or_default()
             });
-        let siblings = scopes_by_file
-            .get(&s.span.file)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let my_len = s.span.end_line.saturating_sub(s.span.start_line);
 
         let mut own_body_raw = String::new();
         let mut own_body_lines: Vec<(usize, &str)> = Vec::new();
@@ -1585,21 +1712,29 @@ fn cmd_search(
 
         let combined_hay = format!("{meta_hay}\n{own_body_raw}");
         let group_matches: Vec<bool> = groups.iter().map(|g| g.is_match(&combined_hay)).collect();
-        let matched = if groups.is_empty() {
-            false
-        } else if match_any {
-            group_matches.iter().any(|&m| m)
-        } else {
-            group_matches.iter().all(|&m| m)
-        };
-        if !matched {
+        let matched_groups = group_matches.iter().filter(|&&m| m).count();
+        if matched_groups == 0 {
             continue;
         }
+        let is_full_match = if match_any {
+            matched_groups >= 1
+        } else {
+            matched_groups == groups.len()
+        };
 
-        let all_alts: Vec<&str> = groups
-            .iter()
-            .flat_map(|g| g.alts().iter().map(String::as_str))
-            .collect();
+        let mut matched_symbols = Vec::new();
+        for sym in &inner_symbols {
+            if groups.iter().any(|g| g.is_match(&sym.name)) {
+                matched_symbols.push(format!(
+                    "[{}] {} @ {}:{}-{}",
+                    sym.kind, sym.name, sym.file, sym.start_line, sym.end_line
+                ));
+                if matched_symbols.len() >= 5 {
+                    break;
+                }
+            }
+        }
+
         let meta_low = meta_hay.to_lowercase();
         let combined_low = combined_hay.to_lowercase();
         let meta_group_hits = groups.iter().filter(|g| g.is_match(&meta_hay)).count();
@@ -1611,13 +1746,18 @@ fn cmd_search(
             .iter()
             .filter(|alt| combined_low.contains(**alt))
             .count();
+        let id_l = s.id.to_lowercase();
+        let file_l = s.span.file.to_lowercase();
         let id_exact_bonus = usize::from(all_alts.iter().any(|alt| {
-            let id_l = s.id.to_lowercase();
-            id_l == *alt || id_l.ends_with(&format!(".{alt}"))
+            id_l == *alt
+                || id_l.ends_with(&format!(".{alt}"))
+                || file_l == *alt
+                || file_l.ends_with(&format!("/{alt}"))
         })) * 20;
+        let sym_bonus = usize::from(!matched_symbols.is_empty()) * 15;
 
         let rank_score =
-            id_exact_bonus + (meta_group_hits + meta_alt_hits) * 5 + total_alt_hits + 1;
+            id_exact_bonus + sym_bonus + (meta_group_hits + meta_alt_hits) * 5 + total_alt_hits + 1;
 
         let mut matched_lines = Vec::new();
         for (ln, raw) in &own_body_lines {
@@ -1638,16 +1778,20 @@ fn cmd_search(
             }
         }
 
-        let callers: Vec<String> = index
-            .edges
+        let mut seen_callers = BTreeSet::new();
+        let callers: Vec<String> = incoming_by_scope
+            .get(s.id.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
             .iter()
-            .filter(|e| e.kind == RelationKind::Depends && e.to == s.id)
+            .filter(|e| e.kind == RelationKind::Depends && seen_callers.insert(e.from.as_str()))
             .map(|e| format!("{} ({})", e.from, e.location))
             .collect();
-        let callees: Vec<String> = index
-            .edges
+
+        let mut seen_callees = BTreeSet::new();
+        let callees: Vec<String> = out_edges
             .iter()
-            .filter(|e| e.kind == RelationKind::Depends && e.from == s.id)
+            .filter(|e| e.kind == RelationKind::Depends && seen_callees.insert(e.to.as_str()))
             .map(|e| {
                 if let Some(ts) = index.scopes.get(&e.to) {
                     format!("{} ({}:{})", e.to, ts.span.file, ts.span.start_line)
@@ -1656,22 +1800,38 @@ fn cmd_search(
                 }
             })
             .collect();
-        hits.push(SearchHit {
+
+        let hit = SearchHit {
             id: s.id.clone(),
             kind: s.kind.clone(),
             location: format!("{}:{}-{}", s.span.file, s.span.start_line, s.span.end_line),
             hash: s.computed_hash.clone(),
             intent: s.intent.clone(),
+            matched_symbols,
             matched_lines,
             callers,
             callees,
+            matched_groups,
             rank_score,
-        });
+        };
+        if is_full_match {
+            full_hits.push(hit);
+        } else {
+            partial_hits.push(hit);
+        }
     }
 
+    let used_partial_fallback =
+        !match_any && groups.len() >= 2 && full_hits.is_empty() && !partial_hits.is_empty();
+    let mut hits = if used_partial_fallback {
+        partial_hits
+    } else {
+        full_hits
+    };
     hits.sort_by(|a, b| {
-        b.rank_score
-            .cmp(&a.rank_score)
+        b.matched_groups
+            .cmp(&a.matched_groups)
+            .then_with(|| b.rank_score.cmp(&a.rank_score))
             .then_with(|| a.id.cmp(&b.id))
     });
 
@@ -1680,7 +1840,7 @@ fn cmd_search(
     let mut untracked_hits = Vec::new();
     for sym in &index.symbols {
         let covered_by_scope = scopes_by_file
-            .get(&sym.file)
+            .get(sym.file.as_str())
             .map(|v| {
                 v.iter()
                     .any(|s| s.span.start_line <= sym.start_line && sym.end_line <= s.span.end_line)
@@ -1772,8 +1932,13 @@ fn cmd_search(
                     root.display()
                 );
             } else {
+                let fallback_note = if used_partial_fallback {
+                    format!(" (partial matches across {} terms)", groups.len())
+                } else {
+                    String::new()
+                };
                 outln!(
-                    "Found {} Scope(s) matching `{}` (root: {}):",
+                    "Found {} Scope(s) matching `{}`{fallback_note} (root: {}):",
                     hits.len(),
                     p.bold(&terms.join(" ")),
                     p.dim(&root.display().to_string())
@@ -1794,6 +1959,9 @@ fn cmd_search(
                         h.intent.lines().map(str::trim).find(|l| !l.is_empty())
                     {
                         outln!("  | {first}");
+                    }
+                    for sym_span in &h.matched_symbols {
+                        outln!("  {} {sym_span}", p.green("symbol:"));
                     }
                     for ml in &h.matched_lines {
                         outln!("  {} {ml}", p.dim("match:"));
