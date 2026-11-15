@@ -4,7 +4,14 @@ Welcome! This guide helps collaborators orient quickly in the `meta-lang` (`mela
 
 ---
 
-## 1. Quick Orientation (Dogfooding `mela` on Itself)
+## 1. Quick Orientation & Local Hook Setup (No Remote CI Required)
+
+After cloning, enable the repository's version-controlled Git hooks (`pre-commit` + `pre-push`) so formatting, `clippy`, tests, and `mela check --strict` run automatically before code reaches the remote:
+
+```bash
+make hooks        # Sets `git config core.hooksPath .githooks`
+make check        # Runs the full CI-equivalent gate locally anytime
+```
 
 `meta-lang` tracks its own design specifications ([`DESIGN.md`](DESIGN.md)) and Rust module dependencies using `mela`. After building, try:
 

@@ -1,4 +1,7 @@
 # Ignore bundled example workspaces, benchmark harnesses, and integration test fixtures
+.githooks/
+.githooks/**
+Makefile
 examples/
 benchmarks/
 tests/

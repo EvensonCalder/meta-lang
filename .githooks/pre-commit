@@ -1,0 +1,16 @@
+#!/usr/bin/env sh
+set -eu
+
+echo "[mela pre-commit] checking rustfmt..."
+cargo fmt --all -- --check
+
+if [ -x "./target/release/mela" ]; then
+    echo "[mela pre-commit] running self-hosted mela check --strict..."
+    ./target/release/mela check --strict
+elif [ -x "./target/debug/mela" ]; then
+    echo "[mela pre-commit] running self-hosted mela check --strict..."
+    ./target/debug/mela check --strict
+else
+    echo "[mela pre-commit] building & running mela check --strict..."
+    cargo run --quiet --bin mela -- check --strict
+fi
