@@ -546,11 +546,27 @@ fn check_ast_calls(
         let mut receiver_unmatched = false;
         let narrowed: Vec<&Scope> = if let Some(qual) = &call.qualifier {
             if qual == "self" || qual == "this" || qual == "cls" {
-                candidates
+                let same_file: Vec<&Scope> = candidates
                     .iter()
                     .copied()
                     .filter(|s| s.span.file == call.file)
-                    .collect()
+                    .collect();
+                // Narrow further to methods of the same enclosing class/type Scope if applicable
+                let class_prefix = caller_scope.parent.as_deref().unwrap_or(caller_id.as_str());
+                let same_owner: Vec<&Scope> = same_file
+                    .iter()
+                    .copied()
+                    .filter(|s| {
+                        s.id == class_prefix
+                            || s.id.starts_with(&format!("{class_prefix}."))
+                            || s.parent.as_deref() == Some(class_prefix)
+                    })
+                    .collect();
+                if same_owner.is_empty() {
+                    same_file
+                } else {
+                    same_owner
+                }
             } else {
                 let last_seg = qual
                     .rsplit([':', '.'])
@@ -621,12 +637,10 @@ fn check_ast_calls(
                     )),
                 });
             }
-        } else if strict || cfg.validation.report_unresolved_calls {
-            // Check if any candidate is already referenced around this call line
+        } else if (!receiver_unmatched && strict) || cfg.validation.report_unresolved_calls {
+            // Check if any candidate is already referenced by this caller Scope (header or inline)
             let already_disambiguated = index.references.iter().any(|r| {
-                r.span.file == call.file
-                    && call.line >= r.span.start_line.saturating_sub(1)
-                    && call.line <= r.span.end_line + 1
+                r.source_scope.as_deref() == Some(caller_id.as_str())
                     && non_self.iter().any(|cand| cand.id == r.target)
             });
             if !already_disambiguated {
