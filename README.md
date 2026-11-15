@@ -67,7 +67,7 @@ Existing repositories do **not** need to be annotated all at once. Directories l
 | `mela search "<pattern>"` | Locate Scopes and AST symbols by regex / `\|` alternation with exact `file:start-end` spans |
 | `mela hash --write` | Refresh modified Scope `@hash` lines in-place and surface affected downstream callers |
 | `mela check [--strict]` | Verify all Scope hashes, `@ref` links, AST calls, and external package versions |
-| `mela graph [-o ARCHITECTURE.md]` | Export topology as terminal tree, Mermaid (`.mmd`), Graphviz (`.dot`), JSON, or Markdown Atlas |
+| `mela graph [-i \| -e full] [-o ARCH.md]` | Render topology tree, Mermaid, Graphviz DOT, JSON, or Markdown Atlas (with optional `Intent` expansion) |
 | `mela prompt [--bootstrap]` | Print the active AI collaboration workflow or brownfield migration prompt |
 
 ---

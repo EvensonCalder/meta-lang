@@ -1,12 +1,12 @@
 // @scope.file cli.dispatch
-// @hash sha256:ec3285437521aa1f
+// @hash sha256:c824570fb944ba66
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.index sha256:de734949f7b34011
 // @ref default core.hash sha256:82f629547c921cc9
 // @ref default core.validator sha256:0780a3871ea9deee
-// @ref default core.graph sha256:64f834e8ab34245b
+// @ref default core.graph sha256:bf6bc876ecc78c15
 // @ref default core.prompt sha256:2ef3117dc9457feb
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`).
@@ -23,7 +23,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::config::{AdapterMode, CONFIG_FILE, MELA_DIR, MelaConfig, PROMPT_FILE};
-use crate::graph::{NavDirection, build_context_view, build_graph_data, build_inspect_view};
+use crate::graph::{
+    GraphExpand, NavDirection, build_context_view, build_graph_data, build_inspect_view,
+};
 use crate::hash::rewrite_scope_hashes_in_source_with_prefix;
 use crate::index::ProjectIndex;
 use crate::model::{BoundaryStyle, RelationKind, Scope};
@@ -225,6 +227,14 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = GraphDirectionArg::Down)]
         direction: GraphDirectionArg,
 
+        /// Detail expansion level (`none`: IDs & hashes, `summary`: location + 1-line Intent + edge rationale, `full`: complete multi-line Intent)
+        #[arg(short = 'e', long, value_enum, default_value_t = GraphExpandArg::None)]
+        expand: GraphExpandArg,
+
+        /// Shorthand for `--expand summary` (expand Scope location, 1-line Intent, and call rationale)
+        #[arg(short = 'i', long)]
+        intent: bool,
+
         /// Output format (auto-detected from `--output` extension `.json`, `.mmd`, `.dot`, `.md`)
         #[arg(long, value_enum)]
         format: Option<GraphFormat>,
@@ -269,6 +279,23 @@ pub enum GraphDirectionArg {
     Down,
     Up,
     Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum GraphExpandArg {
+    None,
+    Summary,
+    Full,
+}
+
+impl From<GraphExpandArg> for GraphExpand {
+    fn from(value: GraphExpandArg) -> Self {
+        match value {
+            GraphExpandArg::None => GraphExpand::None,
+            GraphExpandArg::Summary => GraphExpand::Summary,
+            GraphExpandArg::Full => GraphExpand::Full,
+        }
+    }
 }
 
 impl From<GraphDirectionArg> for NavDirection {
@@ -463,6 +490,8 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             focus,
             depth,
             direction,
+            expand,
+            intent,
             format,
             output,
         } => {
@@ -477,13 +506,18 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                     direction.into()
                 };
 
-            let graph = build_graph_data(
+            let mut graph = build_graph_data(
                 &index,
                 &cfg,
                 focus.as_deref(),
                 effective_depth,
                 effective_dir,
             );
+            graph.expand = if expand == GraphExpandArg::None && intent {
+                GraphExpand::Summary
+            } else {
+                expand.into()
+            };
 
             let resolved_fmt = format.unwrap_or_else(|| {
                 if let Some(out_path) = &output {

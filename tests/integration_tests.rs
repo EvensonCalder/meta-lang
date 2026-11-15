@@ -2,11 +2,14 @@ use std::fs;
 use tempfile::TempDir;
 
 use meta_lang::config::{MelaConfig, RequireFnScope};
-use meta_lang::graph::{NavDirection, build_context_view, build_graph_data, build_inspect_view};
+use meta_lang::graph::{
+    GraphExpand, NavDirection, build_context_view, build_graph_data, build_inspect_view,
+};
 use meta_lang::hash::rewrite_scope_hashes_in_source;
 use meta_lang::index::ProjectIndex;
 use meta_lang::model::DiagnosticCode;
 use meta_lang::render::mermaid::{format_dot, format_markdown_atlas, format_mermaid};
+use meta_lang::render::text::format_graph_text;
 use meta_lang::validator::validate_project;
 
 fn write_all_scope_hashes(root: &std::path::Path, cfg: &MelaConfig) {
@@ -694,4 +697,30 @@ def add(a: int, b: int) -> int:
             .any(|d| d.code == DiagnosticCode::UnsupportedSpecVersion),
         "expected UnsupportedSpecVersion diagnostic: {rep:?}"
     );
+}
+
+#[test]
+fn graph_expand_modes_render_intent_and_edge_rationales() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("auth_service");
+    let cfg = MelaConfig::load_from_root(&root, false).unwrap();
+    let idx = ProjectIndex::build(&root, &[], &cfg).unwrap();
+
+    let mut graph = build_graph_data(&idx, &cfg, None, 4, NavDirection::Down);
+    let compact = format_graph_text(&graph);
+    assert!(!compact.contains("intent:"));
+
+    graph.expand = GraphExpand::Summary;
+    let summary = format_graph_text(&graph);
+    assert!(summary.contains("expand=summary"));
+    assert!(summary.contains("@ src/api.py:"));
+    assert!(summary.contains("intent:"));
+    assert!(summary.contains("reason:"));
+
+    graph.expand = GraphExpand::Full;
+    let full_mmd = format_mermaid(&graph);
+    assert!(full_mmd.contains("src/api.py:"));
+    let full_dot = format_dot(&graph);
+    assert!(full_dot.contains("Enforce spec.auth"));
 }

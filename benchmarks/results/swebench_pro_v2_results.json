@@ -168,7 +168,7 @@
     }
   },
   {
-    "run": "swe-flipt-hyd-mela-v2",
+    "run": "swe-flipt-hyd-mela",
     "conversation_id": "b7d1d5f2-0531-4801-87cb-d227082f4bb9",
     "cli_status": "SUCCESS",
     "duration_seconds": 252.42,
@@ -184,34 +184,6 @@
     "first_edit_step": 38,
     "rg_calls": 4,
     "mela_calls": 3,
-    "grade": {
-      "run": "swe-flipt-hyd-mela-v2",
-      "passed": true,
-      "required_count": 5,
-      "passed_required": 5,
-      "total_passed_observed": 5,
-      "missing": [],
-      "mela_check_ok": true,
-      "mela_check_out": "OK: 43 file(s) scanned, 40 scope(s), 32 reference(s) verified (0 warning(s))."
-    }
-  },
-  {
-    "run": "swe-flipt-hyd-mela",
-    "conversation_id": "0053996b-208d-49c5-a751-cae22d3007eb",
-    "cli_status": "SUCCESS",
-    "duration_seconds": 442.98,
-    "input_tokens": 133985,
-    "output_tokens": 20845,
-    "thinking_tokens": 10625,
-    "cache_read_tokens": 2060034,
-    "total_tokens": 154830,
-    "steps": 103,
-    "read_file_calls": 13,
-    "relative_path_errors": 0,
-    "edit_calls": 22,
-    "first_edit_step": 38,
-    "rg_calls": 4,
-    "mela_calls": 11,
     "grade": {
       "run": "swe-flipt-hyd-mela",
       "passed": true,

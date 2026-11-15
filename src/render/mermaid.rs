@@ -1,13 +1,13 @@
 // @scope.file render.mermaid
-// @hash sha256:6ba2c81cdf5b38af
-// @ref default core.graph sha256:64f834e8ab34245b
+// @hash sha256:36f211602db33d9e
+// @ref default core.graph sha256:bf6bc876ecc78c15
 // @ref default core.model sha256:d87ebfec75cd5120
 // Exports graph topologies to Mermaid, Graphviz DOT, and Markdown architecture atlases.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::graph::{GraphData, GraphNode};
+use crate::graph::{GraphData, GraphExpand, GraphNode};
 use crate::model::RelationKind;
 
 pub fn format_mermaid(graph: &GraphData) -> String {
@@ -36,7 +36,6 @@ pub fn format_mermaid(graph: &GraphData) -> String {
         }
     }
 
-    // Emit namespace subgraphs for namespaces with >= 2 nodes; keep singletons ungrouped to reduce box clutter.
     let mut clustered_ns: BTreeMap<String, Vec<&GraphNode>> = BTreeMap::new();
     for (ns, nodes) in by_ns {
         if nodes.len() >= 2 {
@@ -50,7 +49,7 @@ pub fn format_mermaid(graph: &GraphData) -> String {
         let sg_id = format!("ns_{}", sanitize_token(ns));
         let _ = writeln!(out, "  subgraph {sg_id}[\"{}.*\"]", escape_mermaid(ns));
         for n in nodes {
-            emit_mermaid_node(&mut out, "    ", n);
+            emit_mermaid_node(&mut out, "    ", n, graph.expand);
         }
         let _ = writeln!(out, "  end");
     }
@@ -62,7 +61,7 @@ pub fn format_mermaid(graph: &GraphData) -> String {
         let _ = writeln!(out, "  subgraph scc_{}[\"SCC Cycle #{}\"]", idx + 1, scc.id);
         for m in &scc.members {
             if let Some(n) = node_by_id.get(m.as_str()) {
-                emit_mermaid_node(&mut out, "    ", n);
+                emit_mermaid_node(&mut out, "    ", n, graph.expand);
             } else {
                 let _ = writeln!(out, "    {}", sanitize_id(m));
             }
@@ -71,30 +70,39 @@ pub fn format_mermaid(graph: &GraphData) -> String {
     }
 
     for n in &ungrouped {
-        emit_mermaid_node(&mut out, "  ", n);
+        emit_mermaid_node(&mut out, "  ", n, graph.expand);
     }
 
     let mut stale_edge_indices: Vec<usize> = Vec::new();
     for (edge_idx, e) in graph.edges.iter().enumerate() {
         let from = sanitize_id(&e.from);
         let to = sanitize_id(&e.to);
+        let reason_suffix = if graph.expand != GraphExpand::None && !e.intent.trim().is_empty() {
+            let short = truncate_str(e.intent.lines().next().unwrap_or("").trim(), 48);
+            format!(": {}", escape_mermaid(&short).replace('|', "/"))
+        } else {
+            String::new()
+        };
         match (e.kind, e.stale) {
             (RelationKind::Contains, _) => {
-                let _ = writeln!(out, "  {from} -->|contains| {to}");
+                let _ = writeln!(out, "  {from} -->|\"contains\"| {to}");
             }
             (RelationKind::Implements, false) => {
-                let _ = writeln!(out, "  {from} -.->|implements| {to}");
+                let _ = writeln!(out, "  {from} -.->|\"implements{reason_suffix}\"| {to}");
             }
             (RelationKind::Implements, true) => {
                 stale_edge_indices.push(edge_idx);
-                let _ = writeln!(out, "  {from} -.->|implements:STALE| {to}");
+                let _ = writeln!(
+                    out,
+                    "  {from} -.->|\"implements:STALE{reason_suffix}\"| {to}"
+                );
             }
             (RelationKind::Depends, false) => {
-                let _ = writeln!(out, "  {from} -->|ref| {to}");
+                let _ = writeln!(out, "  {from} -->|\"ref{reason_suffix}\"| {to}");
             }
             (RelationKind::Depends, true) => {
                 stale_edge_indices.push(edge_idx);
-                let _ = writeln!(out, "  {from} ==>|ref:STALE| {to}");
+                let _ = writeln!(out, "  {from} ==>|\"ref:STALE{reason_suffix}\"| {to}");
             }
         }
     }
@@ -123,13 +131,29 @@ pub fn format_mermaid(graph: &GraphData) -> String {
     out
 }
 
-fn emit_mermaid_node(out: &mut String, indent: &str, n: &GraphNode) {
+fn emit_mermaid_node(out: &mut String, indent: &str, n: &GraphNode, expand: GraphExpand) {
     let mid = sanitize_id(&n.id);
-    let label = if n.is_external {
+    let mut label = if n.is_external {
         escape_mermaid(&n.id)
     } else {
         format!("{} ({})", escape_mermaid(&n.id), escape_mermaid(&n.kind))
     };
+
+    if expand != GraphExpand::None && !n.is_external {
+        if let (Some(f), Some(s), Some(e)) = (&n.file, n.start_line, n.end_line) {
+            label.push_str(&format!("\n{}:{s}-{e}", escape_mermaid(f)));
+        }
+        let intent_text = match expand {
+            GraphExpand::None => String::new(),
+            GraphExpand::Summary => summarize_intent(&n.intent, 68),
+            GraphExpand::Full => wrap_lines(&n.intent, 64),
+        };
+        if !intent_text.is_empty() {
+            label.push('\n');
+            label.push_str(&escape_mermaid(&intent_text));
+        }
+    }
+
     let class = if n.is_external {
         "external"
     } else if n.hash_status == "modified" || n.hash_status == "missing" || n.stale_outgoing > 0 {
@@ -197,7 +221,7 @@ pub fn format_dot(graph: &GraphData) -> String {
                 "    style=\"rounded,filled\"; color=\"#cbd5e1\"; fillcolor=\"#f8fafc\"; fontcolor=\"#334155\"; fontsize=11;"
             );
             for n in nodes {
-                emit_dot_node(&mut out, "    ", n);
+                emit_dot_node(&mut out, "    ", n, graph.expand);
             }
             let _ = writeln!(out, "  }}");
         } else {
@@ -214,23 +238,29 @@ pub fn format_dot(graph: &GraphData) -> String {
         );
         for m in &scc.members {
             if let Some(n) = node_by_id.get(m.as_str()) {
-                emit_dot_node(&mut out, "    ", n);
+                emit_dot_node(&mut out, "    ", n, graph.expand);
             }
         }
         let _ = writeln!(out, "  }}");
     }
 
     for n in ungrouped {
-        emit_dot_node(&mut out, "  ", n);
+        emit_dot_node(&mut out, "  ", n, graph.expand);
     }
 
     for e in &graph.edges {
-        let (style, color, label) = match (e.kind, e.stale) {
+        let (style, color, base_label) = match (e.kind, e.stale) {
             (RelationKind::Contains, _) => ("solid", "#94a3b8", "contains"),
             (RelationKind::Implements, false) => ("dashed", "#4f46e5", "implements"),
             (RelationKind::Implements, true) => ("dashed,bold", "#dc2626", "implements (STALE)"),
             (RelationKind::Depends, false) => ("solid", "#0f766e", "ref"),
             (RelationKind::Depends, true) => ("bold", "#dc2626", "ref (STALE)"),
+        };
+        let label = if graph.expand != GraphExpand::None && !e.intent.trim().is_empty() {
+            let short = truncate_str(e.intent.lines().next().unwrap_or("").trim(), 50);
+            format!("{base_label}: {}", escape_dot(&short))
+        } else {
+            base_label.to_string()
         };
         let _ = writeln!(
             out,
@@ -244,7 +274,7 @@ pub fn format_dot(graph: &GraphData) -> String {
     out
 }
 
-fn emit_dot_node(out: &mut String, indent: &str, n: &GraphNode) {
+fn emit_dot_node(out: &mut String, indent: &str, n: &GraphNode, expand: GraphExpand) {
     let (fill, border, font) = if n.is_external {
         ("#f8fafc", "#94a3b8", "#475569")
     } else if n.hash_status == "modified" || n.hash_status == "missing" || n.stale_outgoing > 0 {
@@ -259,9 +289,24 @@ fn emit_dot_node(out: &mut String, indent: &str, n: &GraphNode) {
         (Some(f), Some(s), Some(e)) => format!("\\n{}:{s}-{e}", escape_dot(f)),
         _ => String::new(),
     };
+    let intent_suffix = if expand != GraphExpand::None && !n.is_external {
+        let txt = match expand {
+            GraphExpand::None => String::new(),
+            GraphExpand::Summary => summarize_intent(&n.intent, 72),
+            GraphExpand::Full => wrap_lines(&n.intent, 64),
+        };
+        if txt.is_empty() {
+            String::new()
+        } else {
+            format!("\\n{}", escape_dot(&txt).replace('\n', "\\n"))
+        }
+    } else {
+        String::new()
+    };
+
     let _ = writeln!(
         out,
-        "{indent}\"{}\" [label=\"{}\\n({}){loc_suffix}\", fillcolor=\"{fill}\", color=\"{border}\", fontcolor=\"{font}\"];",
+        "{indent}\"{}\" [label=\"{}\\n({}){loc_suffix}{intent_suffix}\", fillcolor=\"{fill}\", color=\"{border}\", fontcolor=\"{font}\"];",
         escape_dot(&n.id),
         escape_dot(&n.id),
         escape_dot(&n.kind),
@@ -350,21 +395,81 @@ pub fn format_markdown_atlas(graph: &GraphData) -> String {
         } else {
             n.hash_status.as_str()
         };
-        let first_line_intent = n
-            .intent
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .replace('|', "\\|");
+        let intent_cell = if graph.expand == GraphExpand::Full {
+            n.intent
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace('|', "\\|")
+        } else {
+            summarize_intent(&n.intent, 140).replace('|', "\\|")
+        };
         let _ = writeln!(
             out,
             "| `{}` | `{}` | `{status}` | {loc} | {} |",
-            n.id, n.kind, first_line_intent
+            n.id, n.kind, intent_cell
         );
     }
 
     out
+}
+
+fn summarize_intent(intent: &str, max_chars: usize) -> String {
+    let lines: Vec<&str> = intent
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    for (i, line) in lines.iter().enumerate() {
+        let stripped = line.trim_start_matches('#').trim();
+        if stripped.ends_with(':') && stripped.len() <= 24 && i + 1 < lines.len() {
+            continue;
+        }
+        if line.starts_with('#') && i + 1 < lines.len() {
+            let next = lines[i + 1].trim_start_matches('-').trim();
+            return truncate_str(&format!("{stripped} — {next}"), max_chars);
+        }
+        return truncate_str(stripped, max_chars);
+    }
+    String::new()
+}
+
+fn truncate_str(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", head.trim_end())
+    } else {
+        head
+    }
+}
+
+fn wrap_lines(s: &str, max_width: usize) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    for raw in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if raw.chars().count() <= max_width {
+            out_lines.push(raw.to_string());
+        } else {
+            let mut cur = String::new();
+            for word in raw.split_whitespace() {
+                if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > max_width {
+                    out_lines.push(cur);
+                    cur = word.to_string();
+                } else {
+                    if !cur.is_empty() {
+                        cur.push(' ');
+                    }
+                    cur.push_str(word);
+                }
+            }
+            if !cur.is_empty() {
+                out_lines.push(cur);
+            }
+        }
+    }
+    out_lines.join("\n")
 }
 
 fn sanitize_id(id: &str) -> String {

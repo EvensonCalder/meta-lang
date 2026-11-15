@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate publication-grade SVG benchmark charts from archived JSON telemetry."""
+"""Generate publication-grade SVG benchmark charts from archived v0.1.0 JSON telemetry."""
 
 from __future__ import annotations
 
@@ -14,18 +14,15 @@ ASSETS_DIR = ROOT / "docs" / "assets"
 FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif"
 MONO = "'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace"
 
-# Palette (crisp light card surface so charts stay legible on both light & dark Git pages)
 BG = "#ffffff"
 BORDER = "#e2e8f0"
 PANEL_BG = "#f8fafc"
 TEXT_MAIN = "#0f172a"
 TEXT_SUB = "#475569"
 TEXT_MUTED = "#64748b"
-GRID = "#e2e8f0"
-BASE_COLOR = "#94a3b8"       # Unassisted baseline (nomela)
+BASE_COLOR = "#94a3b8"       # Unassisted baseline (no mela)
 BASE_DARK = "#64748b"
-MELA_COLOR = "#0d9488"       # With mela (teal-600)
-MELA_ALT = "#4f46e5"         # Accent indigo for v1 / secondary metric
+MELA_COLOR = "#0d9488"       # With mela (v0.1.0)
 BADGE_BG = "#ecfdf5"
 BADGE_BORDER = "#a7f3d0"
 BADGE_TEXT = "#065f46"
@@ -61,12 +58,10 @@ def render_swebench_svg(swe: dict[str, dict]) -> str:
     out: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">',
         f'<rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="12" fill="{BG}" stroke="{BORDER}"/>',
-        # Header
         f'<text x="28" y="36" font-family="{FONT}" font-size="17" font-weight="700" fill="{TEXT_MAIN}">'
         f'SWE-bench Pro V2 — Baseline vs. Meta-lang (Carbon)</text>',
         f'<text x="28" y="56" font-family="{FONT}" font-size="12" fill="{TEXT_SUB}">'
         f'100% official test pass rate across all runs · Lower bars mean fewer tokens / faster localization</text>',
-        # Legend top-right
         f'<rect x="646" y="24" width="12" height="12" rx="3" fill="{BASE_COLOR}"/>',
         f'<text x="664" y="34" font-family="{FONT}" font-size="12" fill="{TEXT_SUB}">Baseline (no mela)</text>',
         f'<rect x="792" y="24" width="12" height="12" rx="3" fill="{MELA_COLOR}"/>',
@@ -87,7 +82,7 @@ def render_swebench_svg(swe: dict[str, dict]) -> str:
 
     bar_x0 = lx + 18
     max_bar_w = 265.0
-    max_val = 16.0  # Millions
+    max_val = 16.0
 
     for idx, (key, label) in enumerate(repos):
         base_m = swe[f"swe-{key}-carb-nomela"]["cache_read_tokens"] / 1_000_000.0
@@ -102,13 +97,11 @@ def render_swebench_svg(swe: dict[str, dict]) -> str:
         w_base = (base_m / max_val) * max_bar_w
         w_mela = (mela_m / max_val) * max_bar_w
 
-        # Baseline bar
         out.append(f'<rect x="{bar_x0}" y="{y_group + 8}" width="{w_base:.1f}" height="16" rx="4" fill="{BASE_COLOR}"/>')
         out.append(
             f'<text x="{bar_x0 + w_base + 7:.1f}" y="{y_group + 20}" font-family="{MONO}" font-size="11" fill="{BASE_DARK}">{base_m:.2f}M</text>'
         )
 
-        # Mela bar
         out.append(f'<rect x="{bar_x0}" y="{y_group + 29}" width="{w_mela:.1f}" height="16" rx="4" fill="{MELA_COLOR}"/>')
         out.append(
             f'<text x="{bar_x0 + w_mela + 7:.1f}" y="{y_group + 41}" font-family="{MONO}" font-size="11" font-weight="700" fill="{TEXT_MAIN}">{mela_m:.2f}M</text>'
@@ -162,75 +155,139 @@ def render_swebench_svg(swe: dict[str, dict]) -> str:
     return "\n".join(out)
 
 
-def render_httpx_and_tuning_svg(httpx: dict[str, dict], swe: dict[str, dict]) -> str:
+def render_httpx_svg(httpx: dict[str, dict], swe: dict[str, dict]) -> str:
     w, h = 920, 420
     out: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">',
         f'<rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="12" fill="{BG}" stroke="{BORDER}"/>',
         f'<text x="28" y="36" font-family="{FONT}" font-size="17" font-weight="700" fill="{TEXT_MAIN}">'
-        f'encode/httpx Task Benchmarks &amp; Trace-Guided CLI Tuning</text>',
+        f'encode/httpx &amp; Cross-Repo Efficiency — Baseline vs. Meta-lang</text>',
         f'<text x="28" y="56" font-family="{FONT}" font-size="12" fill="{TEXT_SUB}">'
         f'Normalized against unassisted baseline (100%) · All runs passed 100% of held-out pytest &amp; Go test suites</text>',
+        f'<rect x="646" y="24" width="12" height="12" rx="3" fill="{BASE_COLOR}"/>',
+        f'<text x="664" y="34" font-family="{FONT}" font-size="12" fill="{TEXT_SUB}">Baseline (100%)</text>',
+        f'<rect x="792" y="24" width="12" height="12" rx="3" fill="{MELA_COLOR}"/>',
+        f'<text x="810" y="34" font-family="{FONT}" font-size="12" font-weight="600" fill="{TEXT_MAIN}">With mela</text>',
     ]
 
-    # Left panel: httpx normalized efficiency ratios (Baseline = 100%)
-    lx, ly, lw, lh = 24, 76, 464, 318
+    # Left panel: Carbon token & runtime reductions on encode/httpx
+    lx, ly, lw, lh = 24, 76, 440, 318
     out.append(f'<rect x="{lx}" y="{ly}" width="{lw}" height="{lh}" rx="10" fill="{PANEL_BG}" stroke="{BORDER}"/>')
     out.append(
         f'<text x="{lx + 18}" y="{ly + 26}" font-family="{FONT}" font-size="13.5" font-weight="700" fill="{TEXT_MAIN}">'
-        f'A. encode/httpx Resource Usage (Baseline = 100%)</text>'
+        f'A. encode/httpx Token &amp; Time Cost (Carbon)</text>'
     )
     out.append(
         f'<text x="{lx + 18}" y="{ly + 43}" font-family="{FONT}" font-size="11" fill="{TEXT_MUTED}">'
-        f'Shorter teal bar = lower cost vs. unassisted baseline</text>'
+        f'Cold-start Q&amp;A (H1), contract change (H3), and refactoring (H4)</text>'
     )
 
-    h1_hyd_b, h1_hyd_m = httpx["httpx-h1-hyd-nomela"], httpx["httpx-h1-hyd-mela"]
     h1_car_b, h1_car_m = httpx["httpx-h1-carb-nomela"], httpx["httpx-h1-carb-mela"]
     h3_car_b, h3_car_m = httpx["httpx-h3-carb-nomela"], httpx["httpx-h3-carb-mela"]
     h4_car_b, h4_car_m = httpx["httpx-h4-carb-nomela"], httpx["httpx-h4-carb-mela"]
 
-    metrics = [
+    left_metrics = [
         (
-            "H1 Cold-Start Reads (Hydrogen)",
-            h1_hyd_m["read_file_calls"] / h1_hyd_b["read_file_calls"],
-            f'{h1_hyd_b["read_file_calls"]} → {h1_hyd_m["read_file_calls"]} reads',
-        ),
-        (
-            "H1 Reasoning Tokens (Carbon)",
+            "H1 Cold-Start Reasoning Tokens",
             h1_car_m["thinking_tokens"] / h1_car_b["thinking_tokens"],
             f'{h1_car_b["thinking_tokens"] // 1000}k → {h1_car_m["thinking_tokens"] // 1000}k',
         ),
         (
-            "H3 Contract Change Input (Carbon)",
+            "H3 Contract Change Fresh Input",
             h3_car_m["input_tokens"] / h3_car_b["input_tokens"],
             f'{h3_car_b["input_tokens"] // 1000}k → {h3_car_m["input_tokens"] // 1000}k',
         ),
         (
-            "H3 Contract Wall Time (Carbon)",
+            "H3 Contract Change Wall Time",
             h3_car_m["duration_seconds"] / h3_car_b["duration_seconds"],
             f'{h3_car_b["duration_seconds"]:.0f}s → {h3_car_m["duration_seconds"]:.0f}s',
         ),
         (
-            "H4 Refactoring Cache Read (Carbon)",
+            "H4 Refactoring Fresh Input",
+            h4_car_m["input_tokens"] / h4_car_b["input_tokens"],
+            f'{h4_car_b["input_tokens"] // 1000}k → {h4_car_m["input_tokens"] // 1000}k',
+        ),
+        (
+            "H4 Refactoring Cache Read",
             h4_car_m["cache_read_tokens"] / h4_car_b["cache_read_tokens"],
             f'{h4_car_b["cache_read_tokens"] // 1000}k → {h4_car_m["cache_read_tokens"] // 1000}k',
         ),
     ]
 
-    track_x = lx + 18
-    full_w = 232.0  # 100% baseline width
+    _draw_ratio_bars(out, lx, ly, lw, lh, left_metrics)
+
+    # Right panel: Surgical I/O & Exploration Reductions (Hydrogen & Carbon)
+    rx, ry, rw, rh = 480, 76, 416, 318
+    out.append(f'<rect x="{rx}" y="{ry}" width="{rw}" height="{rh}" rx="10" fill="{PANEL_BG}" stroke="{BORDER}"/>')
+    out.append(
+        f'<text x="{rx + 18}" y="{ry + 26}" font-family="{FONT}" font-size="13.5" font-weight="700" fill="{TEXT_MAIN}">'
+        f'B. Surgical File Reads &amp; Search Overhead</text>'
+    )
+    out.append(
+        f'<text x="{rx + 18}" y="{ry + 43}" font-family="{FONT}" font-size="11" fill="{TEXT_MUTED}">'
+        f'Targeted line-range reads via Scope spans vs. broad file scanning</text>'
+    )
+
+    h1_hyd_b, h1_hyd_m = httpx["httpx-h1-hyd-nomela"], httpx["httpx-h1-hyd-mela"]
+    f_hyd_b, f_hyd_m = swe["swe-flipt-hyd-nomela"], swe["swe-flipt-hyd-mela"]
+    f_car_b, f_car_m = swe["swe-flipt-carb-nomela"], swe["swe-flipt-carb-mela"]
+    a_car_b, a_car_m = swe["swe-ansible-carb-nomela"], swe["swe-ansible-carb-mela"]
+
+    right_metrics = [
+        (
+            "httpx H1 File Reads (Hydrogen)",
+            h1_hyd_m["read_file_calls"] / h1_hyd_b["read_file_calls"],
+            f'{h1_hyd_b["read_file_calls"]} → {h1_hyd_m["read_file_calls"]} reads',
+        ),
+        (
+            "httpx H4 File Reads (Carbon)",
+            h4_car_m["read_file_calls"] / h4_car_b["read_file_calls"],
+            f'{h4_car_b["read_file_calls"]} → {h4_car_m["read_file_calls"]} reads',
+        ),
+        (
+            "flipt File Reads (Hydrogen)",
+            f_hyd_m["read_file_calls"] / f_hyd_b["read_file_calls"],
+            f'{f_hyd_b["read_file_calls"]} → {f_hyd_m["read_file_calls"]} reads',
+        ),
+        (
+            "flipt Wall-Clock Time (Hydrogen)",
+            f_hyd_m["duration_seconds"] / f_hyd_b["duration_seconds"],
+            f'{f_hyd_b["duration_seconds"]:.0f}s → {f_hyd_m["duration_seconds"]:.0f}s',
+        ),
+        (
+            "ansible Grep Calls (Carbon)",
+            a_car_m["rg_calls"] / a_car_b["rg_calls"],
+            f'{a_car_b["rg_calls"]} → {a_car_m["rg_calls"]} rg',
+        ),
+    ]
+
+    _draw_ratio_bars(out, rx, ry, rw, rh, right_metrics)
+
+    out.append("</svg>\n")
+    return "\n".join(out)
+
+
+def _draw_ratio_bars(
+    out: list[str],
+    px: int,
+    py: int,
+    pw: int,
+    ph: int,
+    metrics: list[tuple[str, float, str]],
+) -> None:
+    track_x = px + 18
+    full_w = pw - 216.0  # leaves clean room for detail label + badge
     base_line_x = track_x + full_w
     out.append(
-        f'<line x1="{base_line_x:.1f}" y1="{ly + 60}" x2="{base_line_x:.1f}" y2="{ly + lh - 12}" '
+        f'<line x1="{base_line_x:.1f}" y1="{py + 60}" x2="{base_line_x:.1f}" y2="{py + ph - 12}" '
         f'stroke="{BASE_DARK}" stroke-width="1.2" stroke-dasharray="4 3"/>'
     )
     out.append(
-        f'<text x="{base_line_x:.1f}" y="{ly + 56}" text-anchor="middle" font-family="{MONO}" font-size="9.5" fill="{BASE_DARK}">100%</text>'
+        f'<text x="{base_line_x:.1f}" y="{py + 56}" text-anchor="middle" font-family="{MONO}" font-size="9.5" fill="{BASE_DARK}">100%</text>'
     )
 
     for idx, (title, ratio, detail) in enumerate(metrics):
-        yg = ly + 76 + idx * 47
+        yg = py + 76 + idx * 47
         pct_delta = (ratio - 1.0) * 100.0
         bw = ratio * full_w
         out.append(
@@ -239,57 +296,9 @@ def render_httpx_and_tuning_svg(httpx: dict[str, dict], swe: dict[str, dict]) ->
         out.append(f'<rect x="{track_x}" y="{yg + 6}" width="{full_w:.1f}" height="14" rx="4" fill="#e2e8f0"/>')
         out.append(f'<rect x="{track_x}" y="{yg + 6}" width="{bw:.1f}" height="14" rx="4" fill="{MELA_COLOR}"/>')
         out.append(
-            f'<text x="{track_x + full_w + 10:.1f}" y="{yg + 17}" font-family="{MONO}" font-size="10.5" fill="{TEXT_SUB}">{esc(detail)}</text>'
+            f'<text x="{track_x + full_w + 9:.1f}" y="{yg + 17}" font-family="{MONO}" font-size="10.5" fill="{TEXT_SUB}">{esc(detail)}</text>'
         )
-        out.append(pill_badge(lx + lw - 74, yg + 17, f"{pct_delta:.1f}%"))
-
-    # Right panel: Trace-Guided Tuning Progression on flipt (Hydrogen)
-    rx, ry, rw, rh = 508, 76, 388, 318
-    out.append(f'<rect x="{rx}" y="{ry}" width="{rw}" height="{rh}" rx="10" fill="{PANEL_BG}" stroke="{BORDER}"/>')
-    out.append(
-        f'<text x="{rx + 18}" y="{ry + 26}" font-family="{FONT}" font-size="13.5" font-weight="700" fill="{TEXT_MAIN}">'
-        f'B. Trace-Guided CLI Tuning (flipt · Hydrogen)</text>'
-    )
-    out.append(
-        f'<text x="{rx + 18}" y="{ry + 43}" font-family="{FONT}" font-size="11" fill="{TEXT_MUTED}">'
-        f'Fixing CLI trace friction turned v1 overhead into a -33% win</text>'
-    )
-
-    f_nom = swe["swe-flipt-hyd-nomela"]
-    f_v1 = swe["swe-flipt-hyd-mela"]
-    f_v2 = swe["swe-flipt-hyd-mela-v2"]
-
-    stages = [
-        ("Baseline (no mela)", f_nom["duration_seconds"], f_nom["read_file_calls"], BASE_COLOR),
-        ("mela v1 (pre-trace tune)", f_v1["duration_seconds"], f_v1["read_file_calls"], MELA_ALT),
-        ("mela v2 (trace-tuned)", f_v2["duration_seconds"], f_v2["read_file_calls"], MELA_COLOR),
-    ]
-
-    sx0 = rx + 18
-    max_t = 480.0
-    max_sw = 205.0
-    for idx, (label, secs, reads, color) in enumerate(stages):
-        yg = ry + 80 + idx * 76
-        sw = (secs / max_t) * max_sw
-        out.append(
-            f'<text x="{sx0}" y="{yg}" font-family="{FONT}" font-size="12" font-weight="600" fill="{TEXT_MAIN}">{esc(label)}</text>'
-        )
-        out.append(f'<rect x="{sx0}" y="{yg + 8}" width="{sw:.1f}" height="20" rx="5" fill="{color}"/>')
-        out.append(
-            f'<text x="{sx0 + sw + 8:.1f}" y="{yg + 22}" font-family="{MONO}" font-size="11" font-weight="700" fill="{TEXT_MAIN}">'
-            f'{secs:.0f}s · {reads} reads</text>'
-        )
-        if idx == 2:
-            pct = (secs - f_nom["duration_seconds"]) / f_nom["duration_seconds"] * 100.0
-            out.append(pill_badge(rx + rw - 76, yg + 0, f"{pct:.1f}%"))
-
-    out.append(
-        f'<text x="{sx0}" y="{ry + rh - 16}" font-family="{FONT}" font-size="10.5" fill="{TEXT_MUTED}">'
-        f'Fixes: regex search, Root: header, line N: stale @ref snippets</text>'
-    )
-
-    out.append("</svg>\n")
-    return "\n".join(out)
+        out.append(pill_badge(px + pw - 74, yg + 17, f"{pct_delta:.1f}%"))
 
 
 def main() -> None:
@@ -301,7 +310,7 @@ def main() -> None:
     httpx_path = ASSETS_DIR / "httpx_ab.svg"
 
     swe_path.write_text(render_swebench_svg(swe), encoding="utf-8")
-    httpx_path.write_text(render_httpx_and_tuning_svg(httpx, swe), encoding="utf-8")
+    httpx_path.write_text(render_httpx_svg(httpx, swe), encoding="utf-8")
     print(f"Wrote {swe_path.relative_to(ROOT)} and {httpx_path.relative_to(ROOT)}")
 
 

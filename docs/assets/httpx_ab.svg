@@ -1,49 +1,69 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420">
 <rect x="0.5" y="0.5" width="919" height="419" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
-<text x="28" y="36" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#0f172a">encode/httpx Task Benchmarks &amp; Trace-Guided CLI Tuning</text>
+<text x="28" y="36" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#0f172a">encode/httpx &amp; Cross-Repo Efficiency — Baseline vs. Meta-lang</text>
 <text x="28" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Normalized against unassisted baseline (100%) · All runs passed 100% of held-out pytest &amp; Go test suites</text>
-<rect x="24" y="76" width="464" height="318" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
-<text x="42" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">A. encode/httpx Resource Usage (Baseline = 100%)</text>
-<text x="42" y="119" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">Shorter teal bar = lower cost vs. unassisted baseline</text>
-<line x1="274.0" y1="136" x2="274.0" y2="382" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4 3"/>
-<text x="274.0" y="132" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.5" fill="#64748b">100%</text>
-<text x="42" y="152" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H1 Cold-Start Reads (Hydrogen)</text>
-<rect x="42" y="158" width="232.0" height="14" rx="4" fill="#e2e8f0"/>
-<rect x="42" y="158" width="132.6" height="14" rx="4" fill="#0d9488"/>
-<text x="284.0" y="169" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">21 → 12 reads</text>
-<rect x="414.0" y="156.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="442.0" y="169.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-42.9%</text>
-<text x="42" y="199" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H1 Reasoning Tokens (Carbon)</text>
-<rect x="42" y="205" width="232.0" height="14" rx="4" fill="#e2e8f0"/>
-<rect x="42" y="205" width="158.8" height="14" rx="4" fill="#0d9488"/>
-<text x="284.0" y="216" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">12k → 8k</text>
-<rect x="414.0" y="203.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="442.0" y="216.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-31.6%</text>
-<text x="42" y="246" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H3 Contract Change Input (Carbon)</text>
-<rect x="42" y="252" width="232.0" height="14" rx="4" fill="#e2e8f0"/>
-<rect x="42" y="252" width="163.7" height="14" rx="4" fill="#0d9488"/>
-<text x="284.0" y="263" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">56k → 39k</text>
-<rect x="414.0" y="250.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="442.0" y="263.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-29.4%</text>
-<text x="42" y="293" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H3 Contract Wall Time (Carbon)</text>
-<rect x="42" y="299" width="232.0" height="14" rx="4" fill="#e2e8f0"/>
-<rect x="42" y="299" width="118.9" height="14" rx="4" fill="#0d9488"/>
-<text x="284.0" y="310" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">254s → 130s</text>
-<rect x="414.0" y="297.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="442.0" y="310.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-48.8%</text>
-<text x="42" y="340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H4 Refactoring Cache Read (Carbon)</text>
-<rect x="42" y="346" width="232.0" height="14" rx="4" fill="#e2e8f0"/>
-<rect x="42" y="346" width="121.0" height="14" rx="4" fill="#0d9488"/>
-<text x="284.0" y="357" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">384k → 200k</text>
-<rect x="414.0" y="344.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="442.0" y="357.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-47.8%</text>
-<rect x="508" y="76" width="388" height="318" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
-<text x="526" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">B. Trace-Guided CLI Tuning (flipt · Hydrogen)</text>
-<text x="526" y="119" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">Fixing CLI trace friction turned v1 overhead into a -33% win</text>
-<text x="526" y="156" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">Baseline (no mela)</text>
-<rect x="526" y="164" width="161.0" height="20" rx="5" fill="#94a3b8"/>
-<text x="695.0" y="178" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#0f172a">377s · 18 reads</text>
-<text x="526" y="232" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">mela v1 (pre-trace tune)</text>
-<rect x="526" y="240" width="189.2" height="20" rx="5" fill="#4f46e5"/>
-<text x="723.2" y="254" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#0f172a">443s · 13 reads</text>
-<text x="526" y="308" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">mela v2 (trace-tuned)</text>
-<rect x="526" y="316" width="107.8" height="20" rx="5" fill="#0d9488"/>
-<text x="641.8" y="330" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#0f172a">252s · 9 reads</text>
-<rect x="820.0" y="295.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="848.0" y="308.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-33.1%</text>
-<text x="526" y="378" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">Fixes: regex search, Root: header, line N: stale @ref snippets</text>
+<rect x="646" y="24" width="12" height="12" rx="3" fill="#94a3b8"/>
+<text x="664" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Baseline (100%)</text>
+<rect x="792" y="24" width="12" height="12" rx="3" fill="#0d9488"/>
+<text x="810" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">With mela</text>
+<rect x="24" y="76" width="440" height="318" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="42" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">A. encode/httpx Token &amp; Time Cost (Carbon)</text>
+<text x="42" y="119" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">Cold-start Q&amp;A (H1), contract change (H3), and refactoring (H4)</text>
+<line x1="266.0" y1="136" x2="266.0" y2="382" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="266.0" y="132" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.5" fill="#64748b">100%</text>
+<text x="42" y="152" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H1 Cold-Start Reasoning Tokens</text>
+<rect x="42" y="158" width="224.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="42" y="158" width="153.3" height="14" rx="4" fill="#0d9488"/>
+<text x="275.0" y="169" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">12k → 8k</text>
+<rect x="390.0" y="156.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="418.0" y="169.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-31.6%</text>
+<text x="42" y="199" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H3 Contract Change Fresh Input</text>
+<rect x="42" y="205" width="224.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="42" y="205" width="158.1" height="14" rx="4" fill="#0d9488"/>
+<text x="275.0" y="216" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">56k → 39k</text>
+<rect x="390.0" y="203.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="418.0" y="216.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-29.4%</text>
+<text x="42" y="246" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H3 Contract Change Wall Time</text>
+<rect x="42" y="252" width="224.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="42" y="252" width="114.8" height="14" rx="4" fill="#0d9488"/>
+<text x="275.0" y="263" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">254s → 130s</text>
+<rect x="390.0" y="250.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="418.0" y="263.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-48.8%</text>
+<text x="42" y="293" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H4 Refactoring Fresh Input</text>
+<rect x="42" y="299" width="224.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="42" y="299" width="169.5" height="14" rx="4" fill="#0d9488"/>
+<text x="275.0" y="310" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">57k → 43k</text>
+<rect x="390.0" y="297.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="418.0" y="310.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-24.3%</text>
+<text x="42" y="340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">H4 Refactoring Cache Read</text>
+<rect x="42" y="346" width="224.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="42" y="346" width="116.9" height="14" rx="4" fill="#0d9488"/>
+<text x="275.0" y="357" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">384k → 200k</text>
+<rect x="390.0" y="344.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="418.0" y="357.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-47.8%</text>
+<rect x="480" y="76" width="416" height="318" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="498" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">B. Surgical File Reads &amp; Search Overhead</text>
+<text x="498" y="119" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">Targeted line-range reads via Scope spans vs. broad file scanning</text>
+<line x1="698.0" y1="136" x2="698.0" y2="382" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="698.0" y="132" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.5" fill="#64748b">100%</text>
+<text x="498" y="152" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">httpx H1 File Reads (Hydrogen)</text>
+<rect x="498" y="158" width="200.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="498" y="158" width="114.3" height="14" rx="4" fill="#0d9488"/>
+<text x="707.0" y="169" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">21 → 12 reads</text>
+<rect x="822.0" y="156.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="850.0" y="169.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-42.9%</text>
+<text x="498" y="199" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">httpx H4 File Reads (Carbon)</text>
+<rect x="498" y="205" width="200.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="498" y="205" width="133.3" height="14" rx="4" fill="#0d9488"/>
+<text x="707.0" y="216" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">9 → 6 reads</text>
+<rect x="822.0" y="203.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="850.0" y="216.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-33.3%</text>
+<text x="498" y="246" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">flipt File Reads (Hydrogen)</text>
+<rect x="498" y="252" width="200.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="498" y="252" width="100.0" height="14" rx="4" fill="#0d9488"/>
+<text x="707.0" y="263" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">18 → 9 reads</text>
+<rect x="822.0" y="250.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="850.0" y="263.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-50.0%</text>
+<text x="498" y="293" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">flipt Wall-Clock Time (Hydrogen)</text>
+<rect x="498" y="299" width="200.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="498" y="299" width="133.9" height="14" rx="4" fill="#0d9488"/>
+<text x="707.0" y="310" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">377s → 252s</text>
+<rect x="822.0" y="297.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="850.0" y="310.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-33.1%</text>
+<text x="498" y="340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">ansible Grep Calls (Carbon)</text>
+<rect x="498" y="346" width="200.0" height="14" rx="4" fill="#e2e8f0"/>
+<rect x="498" y="346" width="140.0" height="14" rx="4" fill="#0d9488"/>
+<text x="707.0" y="357" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">30 → 21 rg</text>
+<rect x="822.0" y="344.0" width="56.0" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/><text x="850.0" y="357.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="11" font-weight="700" fill="#065f46">-30.0%</text>
 </svg>

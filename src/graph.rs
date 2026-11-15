@@ -1,5 +1,5 @@
 // @scope.file core.graph
-// @hash sha256:64f834e8ab34245b
+// @hash sha256:bf6bc876ecc78c15
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.index sha256:de734949f7b34011
@@ -20,6 +20,15 @@ pub enum NavDirection {
     Down,
     Up,
     Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphExpand {
+    #[default]
+    None,
+    Summary,
+    Full,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +64,8 @@ pub struct GraphData {
     pub focus: Option<String>,
     pub direction: NavDirection,
     pub max_depth: usize,
+    #[serde(default)]
+    pub expand: GraphExpand,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
     pub scc_groups: Vec<SccGroup>,
@@ -376,6 +387,7 @@ pub fn build_graph_data(
         focus: focus.map(str::to_string),
         direction,
         max_depth,
+        expand: GraphExpand::None,
         nodes,
         edges,
         scc_groups: filtered_sccs,
