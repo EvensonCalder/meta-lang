@@ -1,8 +1,8 @@
 // @scope.file adapter.dispatch
-// @hash sha256:56280bd3dcfe8284
+// @hash sha256:a9a4293cbb611c34
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default adapter.treesitter sha256:bebd0612795fb060
-// @ref default adapter.zero sha256:4a4844ca070930d4
+// @ref default adapter.treesitter sha256:74d154a60ed79e27
+// @ref default adapter.zero sha256:4606ada5b1415353
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.model sha256:d87ebfec75cd5120
 // Dispatches file analysis between Tree-sitter language adapters and `zero` mode.
@@ -16,7 +16,7 @@ use crate::config::{AdapterMode, MelaConfig};
 use crate::model::{
     AstSymbol, BoundaryStyle, DetectedCall, Diagnostic, DiagnosticCode, Scope, Severity,
 };
-use crate::scanner::split_lines_with_offsets;
+use crate::scanner::{CommentSyntax, split_lines_with_offsets};
 
 #[derive(Debug, Default)]
 pub struct AdapterAnalysis {
@@ -37,15 +37,15 @@ pub fn compute_literal_ranges(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    if matches!(ext.as_str(), "md" | "markdown") {
+    if matches!(ext.as_str(), "md" | "markdown" | "mdx") {
         return zero::extract_markdown_fence_ranges(source);
     }
 
     let lang_key = match ext.as_str() {
         "rs" => Some("rust"),
-        "py" | "pyi" => Some("python"),
+        "py" | "pyi" | "pyw" => Some("python"),
         "go" => Some("go"),
-        "ts" => Some("typescript"),
+        "ts" | "mts" | "cts" => Some("typescript"),
         "tsx" => Some("tsx"),
         "js" | "mjs" | "cjs" | "jsx" => Some("javascript"),
         _ => None,
@@ -67,7 +67,7 @@ pub fn compute_literal_ranges(
     if use_treesitter && let Some(lk) = lang_key {
         treesitter::extract_string_literal_ranges(source, lk)
     } else {
-        zero::extract_zero_multiline_string_ranges(source)
+        zero::extract_zero_multiline_string_ranges_for_path(rel_path, source)
     }
 }
 
@@ -85,12 +85,12 @@ pub fn analyze_and_bind_file(
 
     let lang_key = match ext.as_str() {
         "rs" => Some("rust"),
-        "py" | "pyi" => Some("python"),
+        "py" | "pyi" | "pyw" => Some("python"),
         "go" => Some("go"),
-        "ts" => Some("typescript"),
+        "ts" | "mts" | "cts" => Some("typescript"),
         "tsx" => Some("tsx"),
         "js" | "mjs" | "cjs" | "jsx" => Some("javascript"),
-        "md" | "markdown" => Some("markdown"),
+        "md" | "markdown" | "mdx" => Some("markdown"),
         _ => None,
     };
 
@@ -138,6 +138,7 @@ fn bind_scopes_to_symbols(
     cfg: &MelaConfig,
 ) {
     let lines = split_lines_with_offsets(source);
+    let syntax = CommentSyntax::for_path(rel_path);
     let scope_starts: Vec<usize> = scopes.iter().map(|s| s.span.start_line).collect();
 
     for scope in scopes.iter_mut() {
@@ -167,6 +168,7 @@ fn bind_scopes_to_symbols(
                             && sym.end_line >= scope.header_end_line
                             && gap_has_no_other_scope_or_code(
                                 &lines,
+                                syntax,
                                 &scope_starts,
                                 scope.header_end_line,
                                 sym.attr_start_line.min(sym.start_line),
@@ -183,7 +185,7 @@ fn bind_scopes_to_symbols(
                         scope.kind = sym.kind.clone();
                     }
                 } else if let Some((end_line, end_byte)) =
-                    zero::fallback_block_end(source, scope.header_end_line)
+                    zero::fallback_block_end_for_path(rel_path, source, scope.header_end_line)
                 {
                     scope.span.end_line = end_line;
                     scope.span.end_byte = end_byte;
@@ -242,6 +244,7 @@ fn bind_scopes_to_symbols(
 
 fn gap_has_no_other_scope_or_code(
     lines: &[crate::scanner::LineSlice<'_>],
+    syntax: CommentSyntax,
     scope_starts: &[usize],
     header_end_line: usize,
     sym_attr_line: usize,
@@ -251,6 +254,7 @@ fn gap_has_no_other_scope_or_code(
         return true;
     }
     let check_until = sym_attr_line.max(header_end_line + 1);
+    let mut in_block = false;
     for line_no in (header_end_line + 1)..sym_start_line {
         if scope_starts.contains(&line_no) {
             return false;
@@ -262,15 +266,35 @@ fn gap_has_no_other_scope_or_code(
         let Some(slice) = lines.get(line_no - 1) else {
             break;
         };
-        let t = slice.text.trim();
+        let t = slice.text.trim_start_matches('\u{feff}').trim();
+        if in_block {
+            if let Some(end_idx) = t.find("*/") {
+                in_block = false;
+                if t[end_idx + 2..].trim().is_empty() {
+                    continue;
+                }
+                return false;
+            }
+            continue;
+        }
         if t.is_empty()
-            || t.starts_with("//")
-            || t.starts_with('#')
-            || t.starts_with("/*")
-            || t.starts_with('*')
-            || t.starts_with("--")
+            || (syntax.slash_line && t.starts_with("//"))
+            || (syntax.hash_line && t.starts_with('#'))
+            || t.starts_with("#[")
+            || t.starts_with("#![")
+            || (syntax.dash_line && t.starts_with("--"))
             || t.starts_with('@')
         {
+            continue;
+        }
+        if syntax.slash_block && t.starts_with("/*") {
+            if let Some(end_idx) = t[2..].find("*/") {
+                if t[2 + end_idx + 2..].trim().is_empty() {
+                    continue;
+                }
+                return false;
+            }
+            in_block = true;
             continue;
         }
         return false;

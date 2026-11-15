@@ -1,16 +1,18 @@
 // @scope.file core.hash
-// @hash sha256:82f629547c921cc9
+// @hash sha256:bf49b0ad6729f022
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.model sha256:d87ebfec75cd5120
-// @ref default core.scanner sha256:d5a78cf4712f9744
+// @ref default core.scanner sha256:8b54ff08f535fb0a
 // Deterministic `Normalize` + `ScopeHash` engine and bottom-up Scope `@hash` writer.
 
 use sha2::{Digest, Sha256};
 
 use crate::config::{MelaConfig, NestedBoundaryRule};
 use crate::model::Scope;
-use crate::scanner::{byte_is_masked, split_lines_with_offsets};
+use crate::scanner::{
+    CommentSyntax, byte_is_masked, scan_code_line_for_comment, split_lines_with_offsets,
+};
 
 pub fn normalize_scope_content(
     source: &str,
@@ -28,8 +30,8 @@ pub fn normalize_scope_content_with_literals(
     literal_ranges: &[(usize, usize)],
     cfg: &MelaConfig,
 ) -> String {
-    let clean_source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let lines = split_lines_with_offsets(clean_source);
+    let lines = split_lines_with_offsets(source);
+    let syntax = CommentSyntax::for_path(&scope.span.file);
 
     // Find maximal nested child scopes inside `scope` when using exclusive boundaries
     let direct_children: Vec<&Scope> = if cfg.scope.nested_boundary == NestedBoundaryRule::Exclusive
@@ -62,50 +64,87 @@ pub fn normalize_scope_content_with_literals(
         Vec::new()
     };
 
+    let pfx = if cfg.annotation.tag_prefix.is_empty() {
+        "@"
+    } else {
+        cfg.annotation.tag_prefix.as_str()
+    };
+
     let mut out_lines: Vec<String> = Vec::new();
     let mut skip_until_line: usize = 0;
+    let mut in_block_comment: Option<&'static str> = None;
 
     for l in &lines {
-        if l.line_no < scope.span.start_line || l.line_no > scope.span.end_line {
-            continue;
+        if l.line_no > scope.span.end_line {
+            break;
         }
-        if l.line_no <= skip_until_line {
-            continue;
-        }
+        let (line_text, line_start_byte) = if l.line_no == 1
+            && let Some(stripped) = l.text.strip_prefix('\u{feff}')
+        {
+            (stripped, l.start_byte + (l.text.len() - stripped.len()))
+        } else {
+            (l.text, l.start_byte)
+        };
 
-        if let Some(child) = direct_children
-            .iter()
-            .find(|c| c.span.start_line == l.line_no)
+        let in_governed_span = l.line_no >= scope.span.start_line && l.line_no > skip_until_line;
+
+        if in_governed_span
+            && let Some(child) = direct_children
+                .iter()
+                .find(|c| c.span.start_line == l.line_no)
         {
             out_lines.push(format!("<<@scope:{}>>", child.id));
             skip_until_line = child.span.end_line;
+            advance_block_comment_only(
+                line_text,
+                l.line_no,
+                line_start_byte,
+                literal_ranges,
+                syntax,
+                &mut in_block_comment,
+            );
             continue;
         }
 
-        let trimmed_right = l.text.trim_end_matches([' ', '\t']);
-        let is_markdown =
-            scope.span.file.ends_with(".md") || scope.span.file.ends_with(".markdown");
-
-        // Never treat lines strictly inside multiline string literals or Markdown code fences as directives
-        if byte_is_masked(l.start_byte, literal_ranges, is_markdown) {
-            out_lines.push(trimmed_right.to_string());
+        if !in_governed_span {
+            advance_block_comment_only(
+                line_text,
+                l.line_no,
+                line_start_byte,
+                literal_ranges,
+                syntax,
+                &mut in_block_comment,
+            );
             continue;
         }
 
-        let pfx = if cfg.annotation.tag_prefix.is_empty() {
-            "@"
-        } else {
-            cfg.annotation.tag_prefix.as_str()
-        };
+        // Convert any embedded lone `\r` inside a line into normalized `\n` sub-lines
+        let mut rel_offset = 0usize;
+        for sub in line_text.split('\r') {
+            let sub_orig_start = line_start_byte + rel_offset;
+            rel_offset += sub.len() + 1;
+            let trimmed_right = sub.trim_end_matches([' ', '\t']);
 
-        // Rule 1: Omit standalone `@hash` directive lines completely
-        if is_standalone_hash_directive_line(trimmed_right, pfx) {
-            continue;
+            if in_block_comment.is_none()
+                && byte_is_masked(sub_orig_start, literal_ranges, syntax.is_markdown)
+            {
+                out_lines.push(trimmed_right.to_string());
+                continue;
+            }
+
+            match normalize_governed_line(
+                trimmed_right,
+                l.line_no,
+                sub_orig_start,
+                literal_ranges,
+                syntax,
+                pfx,
+                &mut in_block_comment,
+            ) {
+                NormalizedLine::Omit => {}
+                NormalizedLine::Keep(s) => out_lines.push(s),
+            }
         }
-
-        // Rule 2 & 3: Strip version/hash tokens from `@ref`, `@ref.begin`, `@implements`
-        let normalized_line = normalize_reference_directive_in_line(trimmed_right, pfx);
-        out_lines.push(normalized_line);
     }
 
     let mut joined = out_lines.join("\n");
@@ -138,69 +177,286 @@ pub fn compute_scope_hash_with_literals(
     format!("sha256:{}", &full_hex[..len])
 }
 
-fn is_standalone_hash_directive_line(line: &str, tag_prefix: &str) -> bool {
-    let t = line.trim();
-    let inner = if let Some(rest) = t.strip_prefix("<!--") {
-        rest.strip_suffix("-->").unwrap_or(rest).trim()
-    } else if let Some(rest) = t.strip_prefix("/*") {
-        let r = rest.strip_prefix('*').unwrap_or(rest);
-        r.strip_suffix("*/").unwrap_or(r).trim()
-    } else if let Some(rest) = t.strip_prefix("///") {
-        rest.trim()
-    } else if let Some(rest) = t.strip_prefix("//!") {
-        rest.trim()
-    } else if let Some(rest) = t.strip_prefix("//") {
-        rest.trim()
-    } else if let Some(rest) = t.strip_prefix('#') {
-        if rest.starts_with('[') || rest.starts_with("![") {
-            return false;
-        }
-        rest.trim()
-    } else if let Some(rest) = t.strip_prefix("--") {
-        rest.trim()
-    } else if let Some(rest) = t.strip_prefix('*') {
-        rest.trim()
-    } else {
-        return false;
-    };
-
-    let hash_kw = format!("{tag_prefix}hash");
-    if let Some(after) = inner.strip_prefix(&hash_kw) {
-        after.is_empty() || after.starts_with(char::is_whitespace)
-    } else {
-        false
-    }
+enum NormalizedLine {
+    Omit,
+    Keep(String),
 }
 
-fn normalize_reference_directive_in_line(line: &str, tag_prefix: &str) -> String {
+struct CommentFrame<'a> {
+    lead_prefix: String,
+    body: &'a str,
+    trail_suffix: String,
+    space_after_prefix: bool,
+    is_inline_code: bool,
+}
+
+fn advance_block_comment_only(
+    line: &str,
+    line_no: usize,
+    orig_start_byte: usize,
+    literal_ranges: &[(usize, usize)],
+    syntax: CommentSyntax,
+    in_block_comment: &mut Option<&'static str>,
+) {
+    if in_block_comment.is_none()
+        && byte_is_masked(orig_start_byte, literal_ranges, syntax.is_markdown)
+    {
+        return;
+    }
+    let _ = extract_comment_frame(
+        line.trim_end_matches([' ', '\t']),
+        line_no,
+        orig_start_byte,
+        literal_ranges,
+        syntax,
+        "",
+        in_block_comment,
+    );
+}
+
+fn extract_comment_frame<'a>(
+    line: &'a str,
+    line_no: usize,
+    orig_start_byte: usize,
+    literal_ranges: &[(usize, usize)],
+    syntax: CommentSyntax,
+    tag_prefix: &str,
+    in_block_comment: &mut Option<&'static str>,
+) -> Option<CommentFrame<'a>> {
+    let trimmed_start = line.trim_start_matches([' ', '\t']);
+    let indent = &line[..line.len() - trimmed_start.len()];
+
+    if let Some(end_delim) = *in_block_comment {
+        if let Some(end_idx) = trimmed_start.find(end_delim) {
+            *in_block_comment = None;
+            let before = &trimmed_start[..end_idx];
+            let after = &trimmed_start[end_idx + end_delim.len()..];
+            if end_delim == "*/"
+                && let Some(after_star) = before.strip_prefix('*')
+            {
+                return Some(CommentFrame {
+                    lead_prefix: format!("{indent}*"),
+                    body: after_star,
+                    trail_suffix: format!(" {end_delim}{after}"),
+                    space_after_prefix: true,
+                    is_inline_code: false,
+                });
+            }
+            return Some(CommentFrame {
+                lead_prefix: indent.to_string(),
+                body: before,
+                trail_suffix: format!(" {end_delim}{after}"),
+                space_after_prefix: false,
+                is_inline_code: false,
+            });
+        }
+        if end_delim == "*/"
+            && let Some(after_star) = trimmed_start.strip_prefix('*')
+        {
+            return Some(CommentFrame {
+                lead_prefix: format!("{indent}*"),
+                body: after_star,
+                trail_suffix: String::new(),
+                space_after_prefix: true,
+                is_inline_code: false,
+            });
+        }
+        return Some(CommentFrame {
+            lead_prefix: indent.to_string(),
+            body: trimmed_start,
+            trail_suffix: String::new(),
+            space_after_prefix: false,
+            is_inline_code: false,
+        });
+    }
+
+    if syntax.html_block
+        && let Some(rest) = trimmed_start.strip_prefix("<!--")
+    {
+        if let Some(end_idx) = rest.find("-->") {
+            let after = &rest[end_idx + 3..];
+            if after.trim().is_empty() || syntax.is_markdown {
+                return Some(CommentFrame {
+                    lead_prefix: format!("{indent}<!--"),
+                    body: &rest[..end_idx],
+                    trail_suffix: format!(" -->{after}"),
+                    space_after_prefix: true,
+                    is_inline_code: false,
+                });
+            }
+        } else {
+            *in_block_comment = Some("-->");
+            return Some(CommentFrame {
+                lead_prefix: format!("{indent}<!--"),
+                body: rest,
+                trail_suffix: String::new(),
+                space_after_prefix: true,
+                is_inline_code: false,
+            });
+        }
+    }
+
+    if syntax.is_markdown {
+        return None;
+    }
+
+    if syntax.slash_block
+        && let Some(rest) = trimmed_start.strip_prefix("/*")
+    {
+        let (marker, after_marker) = if let Some(r) = rest.strip_prefix('*') {
+            if rest.starts_with("*/") {
+                ("/*", rest)
+            } else {
+                ("/**", r)
+            }
+        } else {
+            ("/*", rest)
+        };
+        if let Some(end_idx) = after_marker.find("*/") {
+            let after = &after_marker[end_idx + 2..];
+            if after.trim().is_empty() {
+                return Some(CommentFrame {
+                    lead_prefix: format!("{indent}{marker}"),
+                    body: &after_marker[..end_idx],
+                    trail_suffix: format!(" */{after}"),
+                    space_after_prefix: true,
+                    is_inline_code: false,
+                });
+            }
+        } else {
+            *in_block_comment = Some("*/");
+            return Some(CommentFrame {
+                lead_prefix: format!("{indent}{marker}"),
+                body: after_marker,
+                trail_suffix: String::new(),
+                space_after_prefix: true,
+                is_inline_code: false,
+            });
+        }
+    }
+
+    if syntax.slash_line && trimmed_start.starts_with("//") {
+        let marker = if trimmed_start.starts_with("///") {
+            "///"
+        } else if trimmed_start.starts_with("//!") {
+            "//!"
+        } else {
+            "//"
+        };
+        return Some(CommentFrame {
+            lead_prefix: format!("{indent}{marker}"),
+            body: &trimmed_start[marker.len()..],
+            trail_suffix: String::new(),
+            space_after_prefix: true,
+            is_inline_code: false,
+        });
+    }
+
+    if syntax.hash_line
+        && let Some(rest) = trimmed_start.strip_prefix('#')
+        && !(line_no == 1 && rest.starts_with('!'))
+        && !rest.starts_with('[')
+        && !rest.starts_with("![")
+    {
+        return Some(CommentFrame {
+            lead_prefix: format!("{indent}#"),
+            body: rest,
+            trail_suffix: String::new(),
+            space_after_prefix: true,
+            is_inline_code: false,
+        });
+    }
+
+    if syntax.dash_line
+        && let Some(rest) = trimmed_start.strip_prefix("--")
+        && !rest.starts_with('>')
+    {
+        return Some(CommentFrame {
+            lead_prefix: format!("{indent}--"),
+            body: rest,
+            trail_suffix: String::new(),
+            space_after_prefix: true,
+            is_inline_code: false,
+        });
+    }
+
+    let may_have_block =
+        (syntax.slash_block && line.contains("/*")) || (syntax.html_block && line.contains("<!--"));
+    let may_have_tag = !tag_prefix.is_empty() && line.contains(tag_prefix);
+    if (may_have_block || may_have_tag)
+        && let Some(hit) = scan_code_line_for_comment(line, orig_start_byte, literal_ranges, syntax)
+    {
+        if let Some(delim) = hit.opens_block {
+            *in_block_comment = Some(delim);
+        }
+        return Some(CommentFrame {
+            lead_prefix: format!("{}{}", &line[..hit.idx], hit.marker),
+            body: hit.body,
+            trail_suffix: hit.suffix.to_string(),
+            space_after_prefix: true,
+            is_inline_code: true,
+        });
+    }
+
+    None
+}
+
+fn normalize_governed_line(
+    trimmed_right: &str,
+    line_no: usize,
+    orig_start_byte: usize,
+    literal_ranges: &[(usize, usize)],
+    syntax: CommentSyntax,
+    tag_prefix: &str,
+    in_block_comment: &mut Option<&'static str>,
+) -> NormalizedLine {
+    let Some(frame) = extract_comment_frame(
+        trimmed_right,
+        line_no,
+        orig_start_byte,
+        literal_ranges,
+        syntax,
+        tag_prefix,
+        in_block_comment,
+    ) else {
+        return NormalizedLine::Keep(trimmed_right.to_string());
+    };
+
+    let trimmed_body = frame.body.trim();
+
+    // Rule 1: Omit standalone `@hash` directive lines completely
+    if !frame.is_inline_code {
+        let hash_kw = format!("{tag_prefix}hash");
+        if let Some(after) = trimmed_body.strip_prefix(&hash_kw)
+            && (after.is_empty() || after.starts_with(char::is_whitespace))
+        {
+            return NormalizedLine::Omit;
+        }
+    }
+
+    // Rule 2 & 3: Strip version/hash tokens from `@ref`, `@ref.begin`, `@implements`
     let kw_ref_begin = format!("{tag_prefix}ref.begin");
     let kw_ref = format!("{tag_prefix}ref");
     let kw_imp = format!("{tag_prefix}implements");
-
-    if !line.contains(&kw_ref) && !line.contains(&kw_imp) {
-        return line.to_string();
-    }
-
-    // Locate comment segment containing `@ref` or `@implements`
-    if let Some((prefix_part, body, suffix_part)) = split_directive_comment_parts(line) {
-        let trimmed_body = body.trim();
-        for (kw, is_imp) in [
-            (kw_ref_begin.as_str(), false),
-            (kw_ref.as_str(), false),
-            (kw_imp.as_str(), true),
-        ] {
-            if let Some(rest) = trimmed_body.strip_prefix(kw)
-                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-            {
-                let canonical = canonicalize_ref_tokens(kw, is_imp, rest.trim());
-                return format!("{prefix_part} {canonical}{suffix_part}")
-                    .trim_end_matches([' ', '\t'])
-                    .to_string();
-            }
+    for (kw, is_imp) in [
+        (kw_ref_begin.as_str(), false),
+        (kw_ref.as_str(), false),
+        (kw_imp.as_str(), true),
+    ] {
+        if let Some(rest) = trimmed_body.strip_prefix(kw)
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            let canonical = canonicalize_ref_tokens(kw, is_imp, rest.trim());
+            let formatted = if frame.space_after_prefix {
+                format!("{} {canonical}{}", frame.lead_prefix, frame.trail_suffix)
+            } else {
+                format!("{}{canonical}{}", frame.lead_prefix, frame.trail_suffix)
+            };
+            return NormalizedLine::Keep(formatted.trim_end_matches([' ', '\t']).to_string());
         }
     }
 
-    line.to_string()
+    NormalizedLine::Keep(trimmed_right.to_string())
 }
 
 fn canonicalize_ref_tokens(kw: &str, is_implements: bool, rest: &str) -> String {
@@ -276,95 +532,93 @@ fn split_ws_once(s: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn split_directive_comment_parts(line: &str) -> Option<(&str, &str, &str)> {
-    let trimmed_start = line.trim_start();
-    let indent_len = line.len() - trimmed_start.len();
-
-    // Full-line HTML comment
-    if trimmed_start.starts_with("<!--") {
-        let p_end = indent_len + 4;
-        let rest = &line[p_end..];
-        if let Some(end_idx) = rest.rfind("-->") {
-            return Some((&line[..p_end], &rest[..end_idx], " -->"));
-        }
-        return Some((&line[..p_end], rest, ""));
-    }
-
-    // Full-line /* comment
-    if trimmed_start.starts_with("/*") {
-        let marker_len = if trimmed_start.starts_with("/**") {
-            3
-        } else {
-            2
-        };
-        let p_end = indent_len + marker_len;
-        let rest = &line[p_end..];
-        if let Some(end_idx) = rest.rfind("*/") {
-            return Some((&line[..p_end], &rest[..end_idx], " */"));
-        }
-        return Some((&line[..p_end], rest, ""));
-    }
-
-    // Full-line //, ///, //!, #, --
-    for marker in ["///", "//!", "//", "#", "--"] {
-        if trimmed_start.starts_with(marker) {
-            if marker == "#"
-                && (trimmed_start.starts_with("#[") || trimmed_start.starts_with("#!["))
-            {
-                break;
+fn split_lines_preserving_eol(source: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let bytes = source.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            if i > start && bytes[i - 1] == b'\r' {
+                out.push((source[start..i - 1].to_string(), "\r\n".to_string()));
+            } else {
+                out.push((source[start..i].to_string(), "\n".to_string()));
             }
-            let p_end = indent_len + marker.len();
-            return Some((&line[..p_end], &line[p_end..], ""));
+            start = i + 1;
         }
     }
-
-    // Inline comment on a code line (outside string quotes)
-    let bytes = line.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if escaped {
-            escaped = false;
-            i += 1;
-            continue;
-        }
-        if (in_single || in_double) && b == b'\\' {
-            escaped = true;
-            i += 1;
-            continue;
-        }
-        if !in_double && b == b'\'' {
-            in_single = !in_single;
-            i += 1;
-            continue;
-        }
-        if !in_single && b == b'"' {
-            in_double = !in_double;
-            i += 1;
-            continue;
-        }
-        if !in_single && !in_double {
-            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                return Some((&line[..i + 2], &line[i + 2..], ""));
-            }
-            if b == b'#' && !(i + 1 < bytes.len() && bytes[i + 1] == b'[') {
-                return Some((&line[..i + 1], &line[i + 1..], ""));
-            }
-        }
-        i += 1;
+    if start < source.len() {
+        out.push((source[start..].to_string(), String::new()));
     }
+    out
+}
 
-    None
+fn replace_hash_token_in_line(
+    existing_line: &str,
+    pfx: &str,
+    computed_hash: &str,
+) -> Option<String> {
+    let hash_kw = format!("{pfx}hash");
+    let trimmed_start = existing_line.trim_start_matches([' ', '\t', '\u{feff}']);
+    let lead_len = existing_line.len() - trimmed_start.len();
+    let marker_len = if trimmed_start.starts_with("<!--") {
+        4
+    } else if trimmed_start.starts_with("/**")
+        || trimmed_start.starts_with("///")
+        || trimmed_start.starts_with("//!")
+    {
+        3
+    } else if trimmed_start.starts_with("/*")
+        || trimmed_start.starts_with("//")
+        || trimmed_start.starts_with("--")
+    {
+        2
+    } else if trimmed_start.starts_with('#') || trimmed_start.starts_with('*') {
+        1
+    } else {
+        0
+    };
+    let search_from = lead_len + marker_len;
+    let rel_kw = existing_line[search_from..].find(&hash_kw)?;
+    let after_kw = search_from + rel_kw + hash_kw.len();
+    let tail = &existing_line[after_kw..];
+    let ws_len = tail.len() - tail.trim_start_matches([' ', '\t']).len();
+    let after_ws = &tail[ws_len..];
+    let sep = if ws_len > 0 { &tail[..ws_len] } else { " " };
+    if after_ws.is_empty() {
+        return Some(format!(
+            "{}{sep}{computed_hash}",
+            &existing_line[..after_kw]
+        ));
+    }
+    if after_ws.starts_with("*/") || after_ws.starts_with("-->") {
+        return Some(format!(
+            "{}{sep}{computed_hash} {after_ws}",
+            &existing_line[..after_kw]
+        ));
+    }
+    let mut tok_end = after_ws.len();
+    for (idx, ch) in after_ws.char_indices() {
+        if ch.is_whitespace()
+            || after_ws[idx..].starts_with("*/")
+            || after_ws[idx..].starts_with("-->")
+        {
+            tok_end = idx;
+            break;
+        }
+    }
+    Some(format!(
+        "{}{sep}{computed_hash}{}",
+        &existing_line[..after_kw],
+        &after_ws[tok_end..]
+    ))
 }
 
 #[derive(Debug)]
 enum LineEdit {
     Replace {
         line_1based: usize,
-        new_line: String,
+        computed_hash: String,
+        fallback_line: String,
     },
     InsertAfter {
         line_1based: usize,
@@ -395,33 +649,34 @@ pub fn rewrite_scope_hashes_in_source_with_prefix(
         tag_prefix
     };
 
-    let newline = if source.contains("\r\n") {
+    let default_eol = if source.contains("\r\n") {
         "\r\n"
     } else {
         "\n"
     };
-    let had_trailing_newline = source.ends_with('\n');
-    let mut raw_lines: Vec<String> = source
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
-        .collect();
-    if had_trailing_newline && raw_lines.last().map(|s| s.is_empty()).unwrap_or(false) {
-        raw_lines.pop();
-    }
+    let mut raw_lines = split_lines_preserving_eol(source);
 
     let mut edits: Vec<LineEdit> = Vec::new();
     for scope in scopes_to_update {
         if scope.hash_matches() {
             continue;
         }
-        let formatted_hash_line = format!(
-            "{} {pfx}hash {}{}",
-            scope.comment_prefix, scope.computed_hash, scope.comment_suffix
-        );
+        let formatted_hash_line = if scope.comment_prefix.trim().is_empty() {
+            format!(
+                "{}{pfx}hash {}{}",
+                scope.comment_prefix, scope.computed_hash, scope.comment_suffix
+            )
+        } else {
+            format!(
+                "{} {pfx}hash {}{}",
+                scope.comment_prefix, scope.computed_hash, scope.comment_suffix
+            )
+        };
         if let Some(decl) = &scope.declared_hash {
             edits.push(LineEdit::Replace {
                 line_1based: decl.line,
-                new_line: formatted_hash_line,
+                computed_hash: scope.computed_hash.clone(),
+                fallback_line: formatted_hash_line,
             });
         } else {
             edits.push(LineEdit::InsertAfter {
@@ -455,25 +710,44 @@ pub fn rewrite_scope_hashes_in_source_with_prefix(
         match edit {
             LineEdit::Replace {
                 line_1based,
-                new_line,
+                computed_hash,
+                fallback_line,
             } => {
                 if line_1based >= 1 && line_1based <= raw_lines.len() {
-                    raw_lines[line_1based - 1] = new_line;
+                    let replaced = replace_hash_token_in_line(
+                        &raw_lines[line_1based - 1].0,
+                        pfx,
+                        &computed_hash,
+                    )
+                    .unwrap_or(fallback_line);
+                    raw_lines[line_1based - 1].0 = replaced;
                 }
             }
             LineEdit::InsertAfter {
                 line_1based,
                 new_line,
             } => {
-                let idx = line_1based.min(raw_lines.len());
-                raw_lines.insert(idx, new_line);
+                if raw_lines.is_empty() {
+                    raw_lines.push((new_line, default_eol.to_string()));
+                } else {
+                    let anchor_idx = line_1based.saturating_sub(1).min(raw_lines.len() - 1);
+                    let inherited_eol = if raw_lines[anchor_idx].1.is_empty() {
+                        raw_lines[anchor_idx].1 = default_eol.to_string();
+                        String::new()
+                    } else {
+                        raw_lines[anchor_idx].1.clone()
+                    };
+                    let insert_idx = line_1based.min(raw_lines.len());
+                    raw_lines.insert(insert_idx, (new_line, inherited_eol));
+                }
             }
         }
     }
 
-    let mut out = raw_lines.join(newline);
-    if had_trailing_newline {
-        out.push_str(newline);
+    let mut out = String::with_capacity(source.len() + count * 32);
+    for (text, eol) in raw_lines {
+        out.push_str(&text);
+        out.push_str(&eol);
     }
     (out, count)
 }

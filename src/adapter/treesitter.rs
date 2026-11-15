@@ -1,8 +1,8 @@
 // @scope.file adapter.treesitter
-// @hash sha256:bebd0612795fb060
+// @hash sha256:74d154a60ed79e27
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.model sha256:d87ebfec75cd5120
-// @ref default core.scanner sha256:d5a78cf4712f9744
+// @ref default core.scanner sha256:8b54ff08f535fb0a
 // Tree-sitter AST adapter (`rust`/`py`/`go`/`ts`/`js`) for spans, calls, and literal masks.
 
 use tree_sitter::{Node, Parser};
@@ -38,10 +38,15 @@ fn collect_literal_spans(node: Node<'_>, out: &mut Vec<(usize, usize)>) {
         node.kind(),
         "string_literal"
             | "raw_string_literal"
+            | "byte_string_literal"
+            | "raw_byte_string_literal"
+            | "c_string_literal"
+            | "raw_c_string_literal"
             | "string"
             | "template_string"
             | "interpreted_string_literal"
             | "char_literal"
+            | "byte_literal"
     ) {
         out.push((node.start_byte(), node.end_byte()));
         return;
@@ -187,12 +192,14 @@ fn extract_rust_node(
         };
 
         if !name.is_empty() {
-            // Walk backward over contiguous `attribute_item` siblings (`#[...]`)
+            // Walk backward over preceding attributes and doc comments
             let mut attr_start_row = node.start_position().row;
             let mut prev_opt = node.prev_sibling();
             while let Some(prev) = prev_opt {
                 if prev.kind() == "attribute_item" {
                     attr_start_row = prev.start_position().row;
+                    prev_opt = prev.prev_sibling();
+                } else if matches!(prev.kind(), "line_comment" | "block_comment") {
                     prev_opt = prev.prev_sibling();
                 } else {
                     break;
@@ -203,7 +210,7 @@ fn extract_rust_node(
             let mut c = node.walk();
             for ch in node.children(&mut c) {
                 if ch.kind() == "visibility_modifier" {
-                    is_pub = true;
+                    is_pub = node_text(ch, src).trim() == "pub";
                     break;
                 }
             }
@@ -399,14 +406,43 @@ fn extract_ts_js_node(
             } else {
                 node
             };
+            let mut attr_start_row = outer.start_position().row;
+            let mut prev_opt = outer.prev_sibling();
+            while let Some(prev) = prev_opt {
+                if prev.kind() == "decorator" {
+                    attr_start_row = prev.start_position().row;
+                    prev_opt = prev.prev_sibling();
+                } else if prev.kind() == "comment" {
+                    prev_opt = prev.prev_sibling();
+                } else {
+                    break;
+                }
+            }
+            let is_public = if k == "method_definition" {
+                let is_hash_private =
+                    name_node.kind() == "private_property_identifier" || name.starts_with('#');
+                let mut is_ts_non_public = false;
+                let mut mc = node.walk();
+                for mch in node.children(&mut mc) {
+                    if mch.kind() == "accessibility_modifier"
+                        && matches!(node_text(mch, src).trim(), "private" | "protected")
+                    {
+                        is_ts_non_public = true;
+                        break;
+                    }
+                }
+                !is_hash_private && !is_ts_non_public
+            } else {
+                parent_exported
+            };
             let start_line = outer.start_position().row + 1;
             let end_line = node_end_line_1based(outer);
             out.symbols.push(AstSymbol {
                 name,
                 kind: sk.to_string(),
-                is_public: parent_exported || k == "method_definition",
+                is_public,
                 file: rel_path.to_string(),
-                attr_start_line: start_line,
+                attr_start_line: attr_start_row + 1,
                 start_line,
                 end_line,
                 start_byte: outer.start_byte(),

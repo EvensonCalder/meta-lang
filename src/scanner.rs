@@ -1,13 +1,588 @@
 // @scope.file core.scanner
-// @hash sha256:d5a78cf4712f9744
+// @hash sha256:8b54ff08f535fb0a
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // Universal comment-directive scanner with literal/fence masking and custom tag prefixes.
+
+use std::path::Path;
 
 use crate::model::{
     BoundaryStyle, Diagnostic, DiagnosticCode, HashEntry, ImplementsLink, RefStyle, Reference,
     Scope, Severity, Span,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BacktickMode {
+    None,
+    GoRaw,
+    TemplateJs,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CommentSyntax {
+    pub is_markdown: bool,
+    pub slash_line: bool,
+    pub slash_block: bool,
+    pub hash_line: bool,
+    pub dash_line: bool,
+    pub html_block: bool,
+    pub rust_raw_and_lifetimes: bool,
+    pub backtick_mode: BacktickMode,
+    pub triple_quotes: bool,
+}
+
+impl CommentSyntax {
+    pub fn for_path(rel_path: &str) -> Self {
+        let path = Path::new(rel_path);
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        match ext.as_str() {
+            "md" | "markdown" | "mdx" => Self {
+                is_markdown: true,
+                slash_line: false,
+                slash_block: false,
+                hash_line: false,
+                dash_line: false,
+                html_block: true,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: false,
+            },
+            "rs" => Self {
+                is_markdown: false,
+                slash_line: true,
+                slash_block: true,
+                hash_line: false,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: true,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: false,
+            },
+            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => Self {
+                is_markdown: false,
+                slash_line: true,
+                slash_block: true,
+                hash_line: false,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::TemplateJs,
+                triple_quotes: false,
+            },
+            "go" => Self {
+                is_markdown: false,
+                slash_line: true,
+                slash_block: true,
+                hash_line: false,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::GoRaw,
+                triple_quotes: false,
+            },
+            "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "java" | "cs" | "zig"
+            | "m" | "mm" | "proto" | "jsonc" => Self {
+                is_markdown: false,
+                slash_line: true,
+                slash_block: true,
+                hash_line: false,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: false,
+            },
+            "kt" | "kts" | "swift" | "scala" | "groovy" | "gradle" | "dart" => Self {
+                is_markdown: false,
+                slash_line: true,
+                slash_block: true,
+                hash_line: false,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: true,
+            },
+            "css" => Self {
+                is_markdown: false,
+                slash_line: false,
+                slash_block: true,
+                hash_line: false,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: false,
+            },
+            "scss" | "less" => Self {
+                is_markdown: false,
+                slash_line: true,
+                slash_block: true,
+                hash_line: false,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: false,
+            },
+            "py" | "pyi" | "pyw" => Self {
+                is_markdown: false,
+                slash_line: false,
+                slash_block: false,
+                hash_line: true,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: true,
+            },
+            "sh" | "bash" | "zsh" | "fish" | "rb" | "pl" | "pm" | "r" | "yml" | "yaml" | "toml"
+            | "conf" | "ini" | "cfg" | "env" | "mk" | "cmake" | "nix" | "ex" | "exs" | "cr"
+            | "nim" | "jl" => Self {
+                is_markdown: false,
+                slash_line: false,
+                slash_block: false,
+                hash_line: true,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: true,
+            },
+            "tf" | "tfvars" | "hcl" => Self {
+                is_markdown: false,
+                slash_line: true,
+                slash_block: true,
+                hash_line: true,
+                dash_line: false,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: false,
+            },
+            "sql" => Self {
+                is_markdown: false,
+                slash_line: false,
+                slash_block: true,
+                hash_line: false,
+                dash_line: true,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: false,
+            },
+            "lua" | "hs" | "lhs" | "elm" | "ada" | "adb" | "ads" | "vhdl" | "vhd" => Self {
+                is_markdown: false,
+                slash_line: false,
+                slash_block: false,
+                hash_line: false,
+                dash_line: true,
+                html_block: false,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: false,
+            },
+            "html" | "htm" | "xml" | "xhtml" | "svg" => Self {
+                is_markdown: false,
+                slash_line: false,
+                slash_block: false,
+                hash_line: false,
+                dash_line: false,
+                html_block: true,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::None,
+                triple_quotes: false,
+            },
+            "" if matches!(
+                file_name.as_str(),
+                "makefile" | "dockerfile" | "containerfile" | "justfile"
+            ) =>
+            {
+                Self {
+                    is_markdown: false,
+                    slash_line: false,
+                    slash_block: false,
+                    hash_line: true,
+                    dash_line: false,
+                    html_block: false,
+                    rust_raw_and_lifetimes: false,
+                    backtick_mode: BacktickMode::None,
+                    triple_quotes: false,
+                }
+            }
+            _ => Self {
+                is_markdown: false,
+                slash_line: true,
+                slash_block: true,
+                hash_line: true,
+                dash_line: true,
+                html_block: true,
+                rust_raw_and_lifetimes: false,
+                backtick_mode: BacktickMode::TemplateJs,
+                triple_quotes: true,
+            },
+        }
+    }
+}
+
+pub fn is_rust_lifetime_quote(bytes: &[u8], quote_idx: usize) -> bool {
+    if quote_idx + 1 >= bytes.len() {
+        return true;
+    }
+    let next = bytes[quote_idx + 1];
+    if next == b'\'' || next == b'\n' || next == b'\r' {
+        return true;
+    }
+    if next == b'\\' {
+        let mut j = quote_idx + 2;
+        while j < bytes.len() && j <= quote_idx + 12 && bytes[j] != b'\n' && bytes[j] != b'\r' {
+            if bytes[j] == b'\'' {
+                return false;
+            }
+            j += 1;
+        }
+        return true;
+    }
+    let ch_len = if next < 0x80 {
+        1
+    } else if next & 0xE0 == 0xC0 {
+        2
+    } else if next & 0xF0 == 0xE0 {
+        3
+    } else {
+        4
+    };
+    bytes.get(quote_idx + 1 + ch_len) != Some(&b'\'')
+}
+
+pub fn try_consume_rust_raw_string(bytes: &[u8], start: usize) -> Option<usize> {
+    let r_pos = if bytes[start] == b'r' {
+        start
+    } else if (bytes[start] == b'b' || bytes[start] == b'c')
+        && start + 1 < bytes.len()
+        && bytes[start + 1] == b'r'
+    {
+        start + 1
+    } else {
+        return None;
+    };
+    if start > 0
+        && (bytes[start - 1].is_ascii_alphanumeric()
+            || bytes[start - 1] == b'_'
+            || bytes[start - 1] == b'\'')
+    {
+        return None;
+    }
+    let mut hashes = 0usize;
+    let mut j = r_pos + 1;
+    while j < bytes.len() && bytes[j] == b'#' {
+        hashes += 1;
+        j += 1;
+    }
+    if j >= bytes.len() || bytes[j] != b'"' {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() {
+        if bytes[j] == b'"' {
+            let mut k = 0usize;
+            while j + 1 + k < bytes.len() && k < hashes && bytes[j + 1 + k] == b'#' {
+                k += 1;
+            }
+            if k == hashes {
+                return Some(j + 1 + hashes);
+            }
+        }
+        j += 1;
+    }
+    Some(bytes.len())
+}
+
+pub fn consume_template_literal(bytes: &[u8], start: usize, mode: BacktickMode) -> usize {
+    if mode == BacktickMode::GoRaw {
+        let mut i = start + 1;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                return i + 1;
+            }
+            i += 1;
+        }
+        return bytes.len();
+    }
+
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == b'`' {
+            return i + 1;
+        }
+        if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                    i += 2;
+                    while i + 1 < bytes.len() {
+                        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if bytes[i] == b'\'' || bytes[i] == b'"' {
+                    let q = bytes[i];
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        if bytes[i] == b'\\' {
+                            i = (i + 2).min(bytes.len());
+                            continue;
+                        }
+                        if bytes[i] == q {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                if bytes[i] == b'`' {
+                    i = consume_template_literal(bytes, i, mode);
+                    continue;
+                }
+                if bytes[i] == b'{' {
+                    depth += 1;
+                } else if bytes[i] == b'}' {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+pub struct InlineCommentHit<'a> {
+    pub idx: usize,
+    pub marker: &'static str,
+    pub body: &'a str,
+    pub suffix: &'static str,
+    pub opens_block: Option<&'static str>,
+}
+
+pub fn scan_code_line_for_comment<'a>(
+    line: &'a str,
+    line_orig_start_byte: usize,
+    literal_ranges: &[(usize, usize)],
+    syntax: CommentSyntax,
+) -> Option<InlineCommentHit<'a>> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if byte_is_masked(line_orig_start_byte + i, literal_ranges, true) {
+            i += 1;
+            continue;
+        }
+        if syntax.rust_raw_and_lifetimes
+            && matches!(bytes[i], b'r' | b'b' | b'c')
+            && let Some(next_i) = try_consume_rust_raw_string(bytes, i)
+        {
+            i = next_i;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            if syntax.triple_quotes && i + 2 < bytes.len() && &bytes[i..i + 3] == b"\"\"\"" {
+                i += 3;
+                let mut closed = false;
+                while i + 2 < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if &bytes[i..i + 3] == b"\"\"\"" {
+                        i += 3;
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return None;
+                }
+                continue;
+            }
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            if syntax.rust_raw_and_lifetimes && is_rust_lifetime_quote(bytes, i) {
+                i += 1;
+                continue;
+            }
+            if syntax.triple_quotes && i + 2 < bytes.len() && &bytes[i..i + 3] == b"'''" {
+                i += 3;
+                let mut closed = false;
+                while i + 2 < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if &bytes[i..i + 3] == b"'''" {
+                        i += 3;
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return None;
+                }
+                continue;
+            }
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if syntax.backtick_mode != BacktickMode::None && bytes[i] == b'`' {
+            i = consume_template_literal(bytes, i, syntax.backtick_mode);
+            continue;
+        }
+
+        if syntax.slash_block && bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            let rest = &line[i + 2..];
+            if let Some(end_rel) = rest.find("*/") {
+                let after = &rest[end_rel + 2..];
+                if after.trim().is_empty() {
+                    let body = rest[..end_rel]
+                        .strip_prefix('*')
+                        .unwrap_or(&rest[..end_rel]);
+                    return Some(InlineCommentHit {
+                        idx: i,
+                        marker: "/*",
+                        body,
+                        suffix: " */",
+                        opens_block: None,
+                    });
+                }
+                i = i + 2 + end_rel + 2;
+                continue;
+            }
+            return Some(InlineCommentHit {
+                idx: i,
+                marker: "/*",
+                body: rest.strip_prefix('*').unwrap_or(rest),
+                suffix: "",
+                opens_block: Some("*/"),
+            });
+        }
+        if syntax.html_block && i + 3 < bytes.len() && &bytes[i..i + 4] == b"<!--" {
+            let rest = &line[i + 4..];
+            if let Some(end_rel) = rest.find("-->") {
+                let after = &rest[end_rel + 3..];
+                if after.trim().is_empty() {
+                    return Some(InlineCommentHit {
+                        idx: i,
+                        marker: "<!--",
+                        body: &rest[..end_rel],
+                        suffix: " -->",
+                        opens_block: None,
+                    });
+                }
+                i = i + 4 + end_rel + 3;
+                continue;
+            }
+            return Some(InlineCommentHit {
+                idx: i,
+                marker: "<!--",
+                body: rest,
+                suffix: "",
+                opens_block: Some("-->"),
+            });
+        }
+        if syntax.slash_line && bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            return Some(InlineCommentHit {
+                idx: i,
+                marker: "//",
+                body: &line[i + 2..],
+                suffix: "",
+                opens_block: None,
+            });
+        }
+        if syntax.hash_line && bytes[i] == b'#' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+                i += 1;
+                continue;
+            }
+            return Some(InlineCommentHit {
+                idx: i,
+                marker: "#",
+                body: &line[i + 1..],
+                suffix: "",
+                opens_block: None,
+            });
+        }
+        if syntax.dash_line
+            && bytes[i] == b'-'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'-'
+            && !(i + 2 < bytes.len() && bytes[i + 2] == b'>')
+        {
+            return Some(InlineCommentHit {
+                idx: i,
+                marker: "--",
+                body: &line[i + 2..],
+                suffix: "",
+                opens_block: None,
+            });
+        }
+        i += 1;
+    }
+    None
+}
 
 #[derive(Debug, Clone)]
 pub struct LineSlice<'a> {
@@ -77,89 +652,158 @@ pub fn split_lines_with_offsets(source: &str) -> Vec<LineSlice<'_>> {
 fn parse_comment_line(
     line: &str,
     line_no: usize,
-    is_markdown: bool,
+    line_start_byte: usize,
+    syntax: CommentSyntax,
+    literal_ranges: &[(usize, usize)],
     tag_prefix: &str,
-    in_block_comment: &mut Option<&'static str>,
+    in_block_comment: &mut Option<(&'static str, String)>,
 ) -> Option<ParsedComment> {
-    let line = if line_no == 1 {
-        line.strip_prefix('\u{feff}').unwrap_or(line)
+    let (line_clean, bom_shift) = if line_no == 1 {
+        if let Some(stripped) = line.strip_prefix('\u{feff}') {
+            (stripped, line.len() - stripped.len())
+        } else {
+            (line, 0)
+        }
     } else {
-        line
+        (line, 0)
     };
-    let trimmed_start = line.trim_start();
-    let indent_len = line.len() - trimmed_start.len();
-    let indent = &line[..indent_len];
+    let trimmed_start = line_clean.trim_start();
+    let indent_len = line_clean.len() - trimmed_start.len();
+    let indent = &line_clean[..indent_len];
+
+    let pfx = if tag_prefix.is_empty() {
+        "@"
+    } else {
+        tag_prefix
+    };
 
     // Inside multi-line /* ... */ or <!-- ... -->
-    if let Some(end_delim) = *in_block_comment {
+    if let Some((end_delim, block_indent)) = in_block_comment.clone() {
         if let Some(end_idx) = trimmed_start.find(end_delim) {
             let before = trimmed_start[..end_idx].trim();
-            let cleaned = before
-                .strip_prefix('*')
-                .map(str::trim_start)
-                .unwrap_or(before);
+            let after_close = &trimmed_start[end_idx + end_delim.len()..];
+            let cleaned = if end_delim == "*/" {
+                before
+                    .strip_prefix('*')
+                    .map(str::trim_start)
+                    .unwrap_or(before)
+            } else {
+                before
+            };
             *in_block_comment = None;
+            if after_close.trim().is_empty() || cleaned.starts_with(pfx) {
+                let (prefix, suffix) = if end_delim == "*/" {
+                    (format!("{block_indent}/*"), " */".to_string())
+                } else {
+                    (format!("{block_indent}<!--"), " -->".to_string())
+                };
+                return Some(ParsedComment {
+                    prefix,
+                    suffix,
+                    body: cleaned.to_string(),
+                    is_inline_after_code: false,
+                });
+            }
+            let code_offset = indent_len + end_idx + end_delim.len();
+            if let Some(hit) = scan_code_line_for_comment(
+                &line_clean[code_offset..],
+                line_start_byte + bom_shift + code_offset,
+                literal_ranges,
+                syntax,
+            ) {
+                if let Some(delim) = hit.opens_block {
+                    *in_block_comment = Some((delim, indent.to_string()));
+                }
+                let body = hit.body.trim();
+                if body.starts_with(pfx) {
+                    return Some(ParsedComment {
+                        prefix: hit.marker.to_string(),
+                        suffix: hit.suffix.to_string(),
+                        body: body.to_string(),
+                        is_inline_after_code: true,
+                    });
+                }
+            }
+            return None;
+        } else if end_delim == "*/" {
+            if let Some(after_star) = trimmed_start.strip_prefix('*') {
+                let body = after_star
+                    .strip_prefix(' ')
+                    .unwrap_or(after_star)
+                    .trim_end();
+                return Some(ParsedComment {
+                    prefix: format!("{indent}*"),
+                    suffix: String::new(),
+                    body: body.to_string(),
+                    is_inline_after_code: false,
+                });
+            }
             return Some(ParsedComment {
-                prefix: format!("{indent} *"),
-                suffix: format!(" {end_delim}"),
-                body: cleaned.to_string(),
+                prefix: indent.to_string(),
+                suffix: String::new(),
+                body: trimmed_start.trim_end().to_string(),
                 is_inline_after_code: false,
             });
         } else {
-            let cleaned = trimmed_start
-                .strip_prefix('*')
-                .map(|s| s.strip_prefix(' ').unwrap_or(s))
-                .unwrap_or(trimmed_start);
             return Some(ParsedComment {
-                prefix: format!("{indent} *"),
+                prefix: indent.to_string(),
                 suffix: String::new(),
-                body: cleaned.trim_end().to_string(),
+                body: trimmed_start.trim_end().to_string(),
                 is_inline_after_code: false,
             });
         }
     }
 
     // HTML comment <!-- ... -->
-    if let Some(rest) = trimmed_start.strip_prefix("<!--") {
+    if syntax.html_block
+        && let Some(rest) = trimmed_start.strip_prefix("<!--")
+    {
         if let Some(end_idx) = rest.find("-->") {
-            let body = rest[..end_idx].trim();
-            return Some(ParsedComment {
-                prefix: format!("{indent}<!--"),
-                suffix: " -->".to_string(),
-                body: body.to_string(),
-                is_inline_after_code: false,
-            });
+            if rest[end_idx + 3..].trim().is_empty() || syntax.is_markdown {
+                let body = rest[..end_idx].trim();
+                return Some(ParsedComment {
+                    prefix: format!("{indent}<!--"),
+                    suffix: " -->".to_string(),
+                    body: body.to_string(),
+                    is_inline_after_code: false,
+                });
+            }
         } else {
-            *in_block_comment = Some("-->");
+            *in_block_comment = Some(("-->", indent.to_string()));
             return Some(ParsedComment {
-                prefix: format!("{indent}<!--"),
-                suffix: " -->".to_string(),
+                prefix: indent.to_string(),
+                suffix: String::new(),
                 body: rest.trim().to_string(),
                 is_inline_after_code: false,
             });
         }
     }
 
-    if is_markdown {
+    if syntax.is_markdown {
         return None;
     }
 
     // C-style block comment /* ... */
-    if let Some(rest) = trimmed_start.strip_prefix("/*") {
-        let rest_clean = rest.strip_prefix('*').unwrap_or(rest);
-        if let Some(end_idx) = rest_clean.find("*/") {
-            let body = rest_clean[..end_idx].trim();
-            return Some(ParsedComment {
-                prefix: format!("{indent}/*"),
-                suffix: " */".to_string(),
-                body: body.to_string(),
-                is_inline_after_code: false,
-            });
+    if syntax.slash_block
+        && let Some(rest) = trimmed_start.strip_prefix("/*")
+    {
+        if let Some(end_idx) = rest.find("*/") {
+            if rest[end_idx + 2..].trim().is_empty() {
+                let inner = &rest[..end_idx];
+                let body = inner.strip_prefix('*').unwrap_or(inner).trim();
+                return Some(ParsedComment {
+                    prefix: format!("{indent}/*"),
+                    suffix: " */".to_string(),
+                    body: body.to_string(),
+                    is_inline_after_code: false,
+                });
+            }
         } else {
-            *in_block_comment = Some("*/");
+            *in_block_comment = Some(("*/", indent.to_string()));
+            let rest_clean = rest.strip_prefix('*').unwrap_or(rest);
             return Some(ParsedComment {
-                prefix: format!("{indent}/*"),
-                suffix: " */".to_string(),
+                prefix: format!("{indent} *"),
+                suffix: String::new(),
                 body: rest_clean.trim().to_string(),
                 is_inline_after_code: false,
             });
@@ -167,7 +811,7 @@ fn parse_comment_line(
     }
 
     // Single-line // (including /// and //!)
-    if trimmed_start.starts_with("//") {
+    if syntax.slash_line && trimmed_start.starts_with("//") {
         let marker = if trimmed_start.starts_with("///") {
             "///"
         } else if trimmed_start.starts_with("//!") {
@@ -186,7 +830,8 @@ fn parse_comment_line(
     }
 
     // Single-line # (avoiding Rust attributes #[ / #![ and line-1 shebang #!)
-    if let Some(rest) = trimmed_start.strip_prefix('#')
+    if syntax.hash_line
+        && let Some(rest) = trimmed_start.strip_prefix('#')
         && !(line_no == 1 && rest.starts_with('!'))
         && !rest.starts_with('[')
         && !rest.starts_with("![")
@@ -201,7 +846,8 @@ fn parse_comment_line(
     }
 
     // Single-line -- (SQL, Lua, Haskell, Ada)
-    if let Some(rest) = trimmed_start.strip_prefix("--")
+    if syntax.dash_line
+        && let Some(rest) = trimmed_start.strip_prefix("--")
         && !rest.starts_with('>')
     {
         let body = rest.strip_prefix(' ').unwrap_or(rest).trim_end();
@@ -213,73 +859,31 @@ fn parse_comment_line(
         });
     }
 
-    // Trailing inline comment on a code line (only if it contains `tag_prefix`)
-    let pfx = if tag_prefix.is_empty() {
-        "@"
-    } else {
-        tag_prefix
-    };
-    if line.contains(pfx)
-        && let Some((marker, idx)) = find_trailing_comment_start(line)
+    // Trailing inline comment or unclosed block comment on a code line
+    let may_have_block = (syntax.slash_block && line_clean.contains("/*"))
+        || (syntax.html_block && line_clean.contains("<!--"));
+    if (line_clean.contains(pfx) || may_have_block)
+        && let Some(hit) = scan_code_line_for_comment(
+            line_clean,
+            line_start_byte + bom_shift,
+            literal_ranges,
+            syntax,
+        )
     {
-        let rest = &line[idx + marker.len()..];
-        let body = rest.trim();
+        if let Some(delim) = hit.opens_block {
+            *in_block_comment = Some((delim, indent.to_string()));
+        }
+        let body = hit.body.trim();
         if body.starts_with(pfx) {
             return Some(ParsedComment {
-                prefix: marker.to_string(),
-                suffix: String::new(),
+                prefix: hit.marker.to_string(),
+                suffix: hit.suffix.to_string(),
                 body: body.to_string(),
                 is_inline_after_code: true,
             });
         }
     }
 
-    None
-}
-
-fn find_trailing_comment_start(line: &str) -> Option<(&'static str, usize)> {
-    let bytes = line.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if escaped {
-            escaped = false;
-            i += 1;
-            continue;
-        }
-        if (in_single || in_double) && b == b'\\' {
-            escaped = true;
-            i += 1;
-            continue;
-        }
-        if !in_double && b == b'\'' {
-            in_single = !in_single;
-            i += 1;
-            continue;
-        }
-        if !in_single && b == b'"' {
-            in_double = !in_double;
-            i += 1;
-            continue;
-        }
-        if !in_single && !in_double {
-            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                return Some(("//", i));
-            }
-            if b == b'#' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-                    i += 1;
-                    continue;
-                }
-                return Some(("#", i));
-            }
-        }
-        i += 1;
-    }
     None
 }
 
@@ -298,11 +902,11 @@ struct OpenRef {
 }
 
 pub fn scan_file(rel_path: &str, source: &str) -> FileScanResult {
-    let is_markdown = rel_path.ends_with(".md") || rel_path.ends_with(".markdown");
-    let ranges = if is_markdown {
+    let syntax = CommentSyntax::for_path(rel_path);
+    let ranges = if syntax.is_markdown {
         crate::adapter::zero::extract_markdown_fence_ranges(source)
     } else {
-        crate::adapter::zero::extract_zero_multiline_string_ranges(source)
+        crate::adapter::zero::extract_zero_multiline_string_ranges_for_path(rel_path, source)
     };
     scan_file_with_options(rel_path, source, &ranges, "@")
 }
@@ -321,13 +925,32 @@ pub fn byte_is_masked(
     })
 }
 
-fn normalize_tag_prefix<'a>(trimmed: &'a str, tag_prefix: &str) -> std::borrow::Cow<'a, str> {
-    if tag_prefix == "@" || tag_prefix.is_empty() {
-        std::borrow::Cow::Borrowed(trimmed)
-    } else if let Some(rest) = trimmed.strip_prefix(tag_prefix) {
-        std::borrow::Cow::Owned(format!("@{rest}"))
+fn strip_ref_ignore_reason(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b':' {
+            let prev_colon = i > 0 && bytes[i - 1] == b':';
+            let next_colon = i + 1 < bytes.len() && bytes[i + 1] == b':';
+            if !prev_colon && !next_colon {
+                return &s[..i];
+            }
+        }
+    }
+    s
+}
+
+fn strip_directive<'a>(trimmed: &'a str, tag_prefix: &str, name: &str) -> Option<&'a str> {
+    let pfx = if tag_prefix.is_empty() {
+        "@"
     } else {
-        std::borrow::Cow::Borrowed(trimmed)
+        tag_prefix
+    };
+    let after_pfx = trimmed.strip_prefix(pfx)?;
+    let rest = after_pfx.strip_prefix(name)?;
+    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        Some(rest)
+    } else {
+        None
     }
 }
 
@@ -339,9 +962,10 @@ pub fn scan_file_with_options(
 ) -> FileScanResult {
     let lines = split_lines_with_offsets(source);
     let mut result = FileScanResult::default();
-    let is_markdown = rel_path.ends_with(".md") || rel_path.ends_with(".markdown");
+    let syntax = CommentSyntax::for_path(rel_path);
+    let is_markdown = syntax.is_markdown;
 
-    let mut in_block_comment: Option<&'static str> = None;
+    let mut in_block_comment: Option<(&'static str, String)> = None;
     let mut explicit_stack: Vec<OpenScope> = Vec::new();
     let mut pending_header_scope: Option<OpenScope> = None;
     let mut file_scopes: Vec<OpenScope> = Vec::new();
@@ -359,15 +983,16 @@ pub fn scan_file_with_options(
             parse_comment_line(
                 slice.text,
                 slice.line_no,
-                is_markdown,
+                slice.start_byte,
+                syntax,
+                literal_ranges,
                 tag_prefix,
                 &mut in_block_comment,
             )
         };
 
         if let Some(comment) = parsed_comment {
-            let normalized_cow = normalize_tag_prefix(comment.body.trim(), tag_prefix);
-            let trimmed = normalized_cow.as_ref();
+            let trimmed = comment.body.trim();
 
             // 1. Handle inline `@ref` on a code line: first close any header/leading states on this code line
             if comment.is_inline_after_code {
@@ -388,10 +1013,8 @@ pub fn scan_file_with_options(
                     lr.reference.intent = clean_intent_lines(&lr.intent_lines);
                     result.references.push(lr.reference);
                 }
-                if let Some(rest) = trimmed.strip_prefix("@ref.ignore")
-                    && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-                {
-                    for sym in rest
+                if let Some(rest) = strip_directive(trimmed, tag_prefix, "ref.ignore") {
+                    for sym in strip_ref_ignore_reason(rest)
                         .split([',', ' ', '\t'])
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
@@ -400,8 +1023,7 @@ pub fn scan_file_with_options(
                     }
                     continue;
                 }
-                if let Some(rest) = trimmed.strip_prefix("@ref")
-                    && !rest.starts_with('.')
+                if let Some(rest) = strip_directive(trimmed, tag_prefix, "ref")
                     && let Some(r) = parse_ref_directive(
                         rest.trim(),
                         RefStyle::Inline,
@@ -416,7 +1038,7 @@ pub fn scan_file_with_options(
             }
 
             // 2. Check top-level `@` directives
-            if let Some(directive_rest) = trimmed.strip_prefix("@scope.begin") {
+            if let Some(directive_rest) = strip_directive(trimmed, tag_prefix, "scope.begin") {
                 flush_pending_header(&mut pending_header_scope, &mut result.scopes);
                 flush_pending_leading_ref(&mut pending_leading_ref, &mut result.references);
                 mark_headers_closed(&mut explicit_stack, &mut file_scopes);
@@ -449,7 +1071,7 @@ pub fn scan_file_with_options(
                 continue;
             }
 
-            if let Some(directive_rest) = trimmed.strip_prefix("@scope.end") {
+            if let Some(directive_rest) = strip_directive(trimmed, tag_prefix, "scope.end") {
                 flush_pending_header(&mut pending_header_scope, &mut result.scopes);
                 flush_pending_leading_ref(&mut pending_leading_ref, &mut result.references);
 
@@ -491,7 +1113,7 @@ pub fn scan_file_with_options(
                 continue;
             }
 
-            if let Some(directive_rest) = trimmed.strip_prefix("@scope.file") {
+            if let Some(directive_rest) = strip_directive(trimmed, tag_prefix, "scope.file") {
                 flush_pending_header(&mut pending_header_scope, &mut result.scopes);
                 flush_pending_leading_ref(&mut pending_leading_ref, &mut result.references);
                 mark_headers_closed(&mut explicit_stack, &mut file_scopes);
@@ -502,7 +1124,17 @@ pub fn scan_file_with_options(
                 } else {
                     kind
                 };
-                if !id.is_empty() {
+                if id.is_empty() {
+                    result.diagnostics.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: DiagnosticCode::ScopeUnclosed,
+                        message: "@scope.file missing scope identity".to_string(),
+                        file: Some(rel_path.to_string()),
+                        line: Some(slice.line_no),
+                        scope_id: None,
+                        hint: Some("Use `@scope.file <scope_id>`".to_string()),
+                    });
+                } else {
                     file_scopes.push(OpenScope {
                         scope: new_scope(
                             id,
@@ -519,29 +1151,33 @@ pub fn scan_file_with_options(
                 continue;
             }
 
-            if let Some(rest) = trimmed.strip_prefix("@scope.ignore-file")
-                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-            {
+            if strip_directive(trimmed, tag_prefix, "scope.ignore-file").is_some() {
                 result.ignore_file = true;
                 return result;
             }
 
-            if let Some(rest) = trimmed.strip_prefix("@scope.ignore")
-                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-            {
+            if strip_directive(trimmed, tag_prefix, "scope.ignore").is_some() {
                 result.ignored_lines.push(slice.line_no);
                 continue;
             }
 
-            if let Some(directive_rest) = trimmed.strip_prefix("@scope")
-                && (directive_rest.is_empty() || directive_rest.starts_with(char::is_whitespace))
-            {
+            if let Some(directive_rest) = strip_directive(trimmed, tag_prefix, "scope") {
                 flush_pending_header(&mut pending_header_scope, &mut result.scopes);
                 flush_pending_leading_ref(&mut pending_leading_ref, &mut result.references);
                 mark_headers_closed(&mut explicit_stack, &mut file_scopes);
 
                 let (id, kind) = parse_scope_id_and_kind(directive_rest.trim(), is_markdown);
-                if !id.is_empty() {
+                if id.is_empty() {
+                    result.diagnostics.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: DiagnosticCode::HeaderScopeUnbound,
+                        message: "@scope missing scope identity".to_string(),
+                        file: Some(rel_path.to_string()),
+                        line: Some(slice.line_no),
+                        scope_id: None,
+                        hint: Some("Use `@scope <scope_id>`".to_string()),
+                    });
+                } else {
                     pending_header_scope = Some(OpenScope {
                         scope: new_scope(
                             id,
@@ -558,7 +1194,7 @@ pub fn scan_file_with_options(
                 continue;
             }
 
-            if let Some(directive_rest) = trimmed.strip_prefix("@ref.begin") {
+            if let Some(directive_rest) = strip_directive(trimmed, tag_prefix, "ref.begin") {
                 flush_pending_leading_ref(&mut pending_leading_ref, &mut result.references);
                 mark_all_scope_headers_closed(
                     &mut pending_header_scope,
@@ -584,7 +1220,7 @@ pub fn scan_file_with_options(
                 continue;
             }
 
-            if trimmed.starts_with("@ref.end") {
+            if strip_directive(trimmed, tag_prefix, "ref.end").is_some() {
                 flush_pending_leading_ref(&mut pending_leading_ref, &mut result.references);
                 match open_wrapped_ref.take() {
                     Some(mut open_r) => {
@@ -609,9 +1245,7 @@ pub fn scan_file_with_options(
                 continue;
             }
 
-            if let Some(directive_rest) = trimmed.strip_prefix("@ref.ignore")
-                && (directive_rest.is_empty() || directive_rest.starts_with(char::is_whitespace))
-            {
+            if let Some(directive_rest) = strip_directive(trimmed, tag_prefix, "ref.ignore") {
                 if let Some(active) = active_header_scope_mut(
                     &mut pending_header_scope,
                     &mut explicit_stack,
@@ -623,7 +1257,7 @@ pub fn scan_file_with_options(
                         active.scope.span.end_byte = slice.end_byte;
                     }
                 }
-                for sym in directive_rest
+                for sym in strip_ref_ignore_reason(directive_rest)
                     .split([',', ' ', '\t'])
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -641,9 +1275,7 @@ pub fn scan_file_with_options(
                 continue;
             }
 
-            if let Some(directive_rest) = trimmed.strip_prefix("@ref")
-                && (directive_rest.is_empty() || directive_rest.starts_with(char::is_whitespace))
-            {
+            if let Some(directive_rest) = strip_directive(trimmed, tag_prefix, "ref") {
                 flush_pending_leading_ref(&mut pending_leading_ref, &mut result.references);
 
                 // If inside an active `@scope` header, keep the scope header open so grouped
@@ -715,36 +1347,28 @@ pub fn scan_file_with_options(
                     active.scope.span.end_byte = slice.end_byte;
                 }
 
-                if let Some(h_rest) = trimmed.strip_prefix("@hash")
-                    && (h_rest.is_empty() || h_rest.starts_with(char::is_whitespace))
-                {
+                if let Some(h_rest) = strip_directive(trimmed, tag_prefix, "hash") {
                     active.scope.declared_hash = Some(HashEntry {
                         raw: h_rest.trim().to_string(),
                         line: slice.line_no,
                     });
                     continue;
                 }
-                if let Some(p_rest) = trimmed.strip_prefix("@parent")
-                    && p_rest.starts_with(char::is_whitespace)
-                {
+                if let Some(p_rest) = strip_directive(trimmed, tag_prefix, "parent") {
                     let parent_id = p_rest.trim();
                     if !parent_id.is_empty() {
                         active.scope.explicit_parent = Some(parent_id.to_string());
                     }
                     continue;
                 }
-                if let Some(k_rest) = trimmed.strip_prefix("@kind")
-                    && k_rest.starts_with(char::is_whitespace)
-                {
+                if let Some(k_rest) = strip_directive(trimmed, tag_prefix, "kind") {
                     let k = k_rest.trim();
                     if !k.is_empty() {
                         active.scope.kind = k.to_string();
                     }
                     continue;
                 }
-                if let Some(imp_rest) = trimmed.strip_prefix("@implements")
-                    && imp_rest.starts_with(char::is_whitespace)
-                {
+                if let Some(imp_rest) = strip_directive(trimmed, tag_prefix, "implements") {
                     let mut parts = imp_rest.split_whitespace();
                     if let Some(target) = parts.next() {
                         let declared_hash = parts.next().map(|s| s.to_string());
@@ -868,7 +1492,12 @@ fn populate_markdown_intents(scopes: &mut [Scope], lines: &[LineSlice<'_>]) {
         }
         let mut prose = Vec::new();
         for l in lines {
-            if l.line_no <= scope.header_end_line || l.line_no >= scope.span.end_line {
+            let past_end = if scope.boundary_style == BoundaryStyle::WholeFile {
+                l.line_no > scope.span.end_line
+            } else {
+                l.line_no >= scope.span.end_line
+            };
+            if l.line_no <= scope.header_end_line || past_end {
                 continue;
             }
             // Skip lines owned by nested child scopes
@@ -900,15 +1529,20 @@ fn new_scope(
     slice: &LineSlice<'_>,
     comment: &ParsedComment,
 ) -> Scope {
+    let (start_line, start_byte) = if boundary_style == BoundaryStyle::WholeFile {
+        (1, 0)
+    } else {
+        (slice.line_no, slice.start_byte)
+    };
     Scope {
         id,
         kind,
         boundary_style,
         span: Span {
             file: rel_path.to_string(),
-            start_line: slice.line_no,
+            start_line,
             end_line: slice.line_no,
-            start_byte: slice.start_byte,
+            start_byte,
             end_byte: slice.end_byte,
         },
         header_start_line: slice.line_no,
@@ -929,12 +1563,21 @@ fn new_scope(
 
 fn parse_scope_id_and_kind(rest: &str, is_markdown: bool) -> (String, String) {
     let mut parts = rest.split_whitespace();
-    let id = parts.next().unwrap_or("").to_string();
+    let mut id = String::new();
     let mut kind = if is_markdown {
         "spec".to_string()
     } else {
         "unit".to_string()
     };
+    if let Some(first) = parts.next() {
+        if let Some(k) = first.strip_prefix("kind=") {
+            if !k.is_empty() {
+                kind = k.to_string();
+            }
+        } else {
+            id = first.to_string();
+        }
+    }
     for token in parts {
         if let Some(k) = token.strip_prefix("kind=")
             && !k.is_empty()
@@ -1099,7 +1742,7 @@ fn clean_intent_lines(lines: &[String]) -> String {
     let min_indent = slice
         .iter()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| l.len() - l.trim_start().len())
+        .map(|l| l.len() - l.trim_start_matches([' ', '\t']).len())
         .min()
         .unwrap_or(0);
 

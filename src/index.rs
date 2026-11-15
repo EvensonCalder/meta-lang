@@ -4,10 +4,10 @@
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.model sha256:d87ebfec75cd5120
-// @ref default core.scanner sha256:d5a78cf4712f9744
-// @ref default core.hash sha256:82f629547c921cc9
+// @ref default core.scanner sha256:8b54ff08f535fb0a
+// @ref default core.hash sha256:bf49b0ad6729f022
 // @ref default core.external sha256:a7e6c2f61660cea8
-// @ref default adapter.dispatch sha256:56280bd3dcfe8284
+// @ref default adapter.dispatch sha256:a9a4293cbb611c34
 // Pruned filesystem walker, Scope/Reference graph builder, and `.mela/cache.json` serializer.
 
 use std::collections::{BTreeMap, HashMap};

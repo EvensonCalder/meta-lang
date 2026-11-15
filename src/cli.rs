@@ -4,7 +4,7 @@
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:878dc45e40321814
 // @ref default core.index sha256:e70ad746aa3fe75e
-// @ref default core.hash sha256:82f629547c921cc9
+// @ref default core.hash sha256:bf49b0ad6729f022
 // @ref default core.validator sha256:7619e4d39fcacf42
 // @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.prompt sha256:000b53012e9bcc57
