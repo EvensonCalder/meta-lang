@@ -1,0 +1,303 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+pub const MELA_DIR: &str = ".mela";
+pub const CONFIG_FILE: &str = "config.toml";
+pub const PROMPT_FILE: &str = "prompt.md";
+pub const CACHE_FILE: &str = "cache.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+pub struct MelaConfig {
+    pub project: ProjectConfig,
+    pub language: LanguageConfig,
+    pub scope: ScopeConfig,
+    pub annotation: AnnotationConfig,
+    pub hash: HashConfig,
+    pub validation: ValidationConfig,
+    pub intent: IntentConfig,
+    pub graph: GraphConfig,
+    pub prompt: PromptConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectConfig {
+    pub name: String,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+impl Default for ProjectConfig {
+    fn default() -> Self {
+        Self {
+            name: "project".to_string(),
+            include: Vec::new(),
+            exclude: vec![
+                ".git/**".to_string(),
+                ".mela/**".to_string(),
+                "target/**".to_string(),
+                "node_modules/**".to_string(),
+                "dist/**".to_string(),
+                "build/**".to_string(),
+                ".venv/**".to_string(),
+                "__pycache__/**".to_string(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdapterMode {
+    Auto,
+    Zero,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LanguageConfig {
+    pub mode: AdapterMode,
+    pub adapters: Vec<String>,
+}
+
+impl Default for LanguageConfig {
+    fn default() -> Self {
+        Self {
+            mode: AdapterMode::Auto,
+            adapters: vec![
+                "rust".to_string(),
+                "python".to_string(),
+                "go".to_string(),
+                "typescript".to_string(),
+                "javascript".to_string(),
+                "markdown".to_string(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequireFnScope {
+    None,
+    Public,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NestedBoundaryRule {
+    Exclusive,
+    Inclusive,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScopeConfig {
+    pub require_fn_scope: RequireFnScope,
+    pub hierarchy_by_id: bool,
+    pub nested_boundary: NestedBoundaryRule,
+}
+
+impl Default for ScopeConfig {
+    fn default() -> Self {
+        Self {
+            require_fn_scope: RequireFnScope::None,
+            hierarchy_by_id: true,
+            nested_boundary: NestedBoundaryRule::Exclusive,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnnotationConfig {
+    pub allow_header_scope: bool,
+    pub allow_default_ref: bool,
+}
+
+impl Default for AnnotationConfig {
+    fn default() -> Self {
+        Self {
+            allow_header_scope: true,
+            allow_default_ref: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HashConfig {
+    pub algorithm: String,
+    pub hex_length: usize,
+}
+
+impl Default for HashConfig {
+    fn default() -> Self {
+        Self {
+            algorithm: "sha256".to_string(),
+            hex_length: 16,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleSeverity {
+    Error,
+    Warning,
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ValidationConfig {
+    pub check_calls: bool,
+    pub report_unresolved_calls: bool,
+    pub check_external_deps: bool,
+    pub unreferenced_call_severity: RuleSeverity,
+    pub external_dep_severity: RuleSeverity,
+    pub ignore_calls: Vec<String>,
+}
+
+impl Default for ValidationConfig {
+    fn default() -> Self {
+        Self {
+            check_calls: true,
+            report_unresolved_calls: false,
+            check_external_deps: true,
+            unreferenced_call_severity: RuleSeverity::Error,
+            external_dep_severity: RuleSeverity::Warning,
+            ignore_calls: vec![
+                "new".to_string(),
+                "default".to_string(),
+                "clone".to_string(),
+                "from".to_string(),
+                "into".to_string(),
+                "unwrap".to_string(),
+                "expect".to_string(),
+                "ok".to_string(),
+                "err".to_string(),
+                "some".to_string(),
+                "len".to_string(),
+                "is_empty".to_string(),
+                "to_string".to_string(),
+                "as_str".to_string(),
+                "print".to_string(),
+                "println".to_string(),
+                "eprintln".to_string(),
+                "format".to_string(),
+                "vec".to_string(),
+                "super".to_string(),
+                "__init__".to_string(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IntentConfig {
+    pub language: String,
+    pub require_non_empty: bool,
+    pub required_sections: Vec<String>,
+    pub max_lines: usize,
+}
+
+impl Default for IntentConfig {
+    fn default() -> Self {
+        Self {
+            language: "en".to_string(),
+            require_non_empty: true,
+            required_sections: Vec::new(),
+            max_lines: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphConfig {
+    pub default_depth: usize,
+    pub detect_scc: bool,
+}
+
+impl Default for GraphConfig {
+    fn default() -> Self {
+        Self {
+            default_depth: 3,
+            detect_scc: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PromptConfig {
+    pub file: String,
+    pub focus_areas: Vec<String>,
+    pub extra_rules: Vec<String>,
+}
+
+impl Default for PromptConfig {
+    fn default() -> Self {
+        Self {
+            file: ".mela/prompt.md".to_string(),
+            focus_areas: vec![
+                "Correctness invariants and edge-case assumptions".to_string(),
+                "Architectural rationale and abstraction boundaries".to_string(),
+                "Security, resource, and performance constraints".to_string(),
+            ],
+            extra_rules: Vec::new(),
+        }
+    }
+}
+
+impl MelaConfig {
+    pub fn load_from_root(root: &Path, force_zero: bool) -> Result<Self> {
+        let config_path = root.join(MELA_DIR).join(CONFIG_FILE);
+        let mut cfg = if config_path.exists() {
+            let content = fs::read_to_string(&config_path)
+                .with_context(|| format!("failed to read {}", config_path.display()))?;
+            toml::from_str::<MelaConfig>(&content)
+                .with_context(|| format!("failed to parse {}", config_path.display()))?
+        } else {
+            let mut default_cfg = MelaConfig::default();
+            if let Some(name) = root.file_name().and_then(|s| s.to_str()) {
+                default_cfg.project.name = name.to_string();
+            }
+            default_cfg
+        };
+
+        cfg.hash.hex_length = cfg.hash.hex_length.clamp(8, 64);
+        if force_zero {
+            cfg.language.mode = AdapterMode::Zero;
+        }
+        Ok(cfg)
+    }
+
+    pub fn find_project_root(start: &Path) -> PathBuf {
+        let mut cur = start.to_path_buf();
+        loop {
+            if cur.join(MELA_DIR).is_dir() {
+                return cur;
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+        start.to_path_buf()
+    }
+
+    pub fn to_commented_toml(&self) -> Result<String> {
+        let raw = toml::to_string_pretty(self)?;
+        let header = "# Meta-lang (.mela/config.toml)\n\
+                      # Project configuration for code intent and dependency tracking\n\n";
+        Ok(format!("{header}{raw}"))
+    }
+}
