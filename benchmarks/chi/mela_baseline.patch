@@ -1,0 +1,868 @@
+diff --git a/.mela/.gitignore b/.mela/.gitignore
+new file mode 100644
+index 0000000..ae9f986
+--- /dev/null
++++ b/.mela/.gitignore
+@@ -0,0 +1 @@
++cache.json
+diff --git a/.mela/bootstrap.md b/.mela/bootstrap.md
+new file mode 100644
+index 0000000..95452a7
+--- /dev/null
++++ b/.mela/bootstrap.md
+@@ -0,0 +1,34 @@
++# Meta-lang Bootstrap & Incremental Onboarding Guide (chi)
++
++Use this guide when introducing `mela` into an **existing (brownfield) repository** or expanding `mela` coverage incrementally—without needing to annotate every file at once.
++
++## Core Principle: Selective, Leaf-First Adoption
++
++**Do NOT blindly annotate every trivial helper, test, migration, or generated file.** Partial adoption is a first-class workflow in `mela`: unannotated legacy modules coexist cleanly alongside governed Scopes.
++
++## Step-by-Step Migration Workflow
++
++### Step 1: Initialize & Define Ignore Boundaries
++1. If `.mela/` is not initialized yet, initialize with ignore patterns in one command, e.g.:
++   `mela init --ignore tests/ --ignore docs/ --ignore vendor/`
++2. Run `mela status --untracked` to view scanned files and candidate public symbols across the repository.
++3. Refine `.melaignore` (gitignore syntax) if additional legacy/generated directories exist, or use `# @scope.ignore-file` / `# @scope.ignore` for single-file or single-function exemptions. Keep `[scope] require_fn_scope = "none"` during incremental adoption.
++
++### Step 2: Anchor High-Level Architecture First (Top-Down)
++1. Read the core entry points and domain modules to understand the *actual* architecture, invariants, and boundaries.
++2. Create or annotate a concise `DESIGN.md` (using `<!-- @scope.begin spec.<area> kind=spec --> ... <!-- @scope.end -->`) or module-level `@scope.file` headers capturing key architectural contracts and invariants.
++3. Run `mela hash --write` so high-level Spec hashes are generated immediately.
++
++### Step 3: Batch Annotations with Zero Hash Churn
++Because **adding a new `@ref` line changes a Scope's `ScopeHash`, whereas replacing `pending` with `sha256:...` on an existing `@ref` line NEVER changes the caller's `ScopeHash`**, follow either of these zero-churn patterns:
++1. **Single-Pass `pending` Batching (Fastest for Multi-File / Cyclic Code)**:
++   - Write all `@scope`, `@hash pending`, `@implements spec.<area> <spec_hash>`, `Intent`, and every cross-scope `@ref [default] <target> pending` line up front across your target files.
++   - Place `@scope` blocks **above** any existing JSDoc (`/** ... */`), `rustdoc` (`///`), or Go doc comments (leave a blank line before Go doc comments so `gofmt` never rewrites them; `mela` binds across blank lines and doc comments automatically).
++   - Run `mela hash --write` once: every Scope immediately gets its **final** `ScopeHash`, and `mela` prints every `pending` reference with its exact `line N:` and `target is now sha256:...` hash so you can fill them in one pass without re-hashing.
++2. **Leaf-First Order**:
++   - Alternatively, annotate leaf/utility Scopes (including all of *their* outgoing `@ref` lines) -> run `mela hash --write` -> annotate upper callers with those final hashes -> run `mela hash --write`.
++
++### Step 4: Verify & Handoff
++1. Run `mela check --strict` and resolve any missing/mismatched hashes (heuristic `UnreferencedCall` hints remain non-blocking warnings unless configured otherwise; add `@ref` for true cross-scope dependencies or `@ref.ignore <sym_or_scope> : <reason>` for intentional exemptions—if you add a `@ref` line, run `mela hash --write` once more and update any reported caller `@ref`).
++2. Run `mela context --depth 2` and `mela graph -i` to review the resulting architecture graph for clarity and accuracy.
++3. Once initial onboarding is complete, follow `.mela/prompt.md` (`mela prompt`) for ongoing development.
+diff --git a/.mela/config.toml b/.mela/config.toml
+new file mode 100644
+index 0000000..9b6a192
+--- /dev/null
++++ b/.mela/config.toml
+@@ -0,0 +1,115 @@
++# Meta-lang (.mela/config.toml)
++# Project configuration for code intent and dependency tracking
++
++[versions]
++annotation_spec = "0.1"
++data_spec = "0.1"
++cli = "0.1.2"
++
++[project]
++name = "chi"
++include = []
++exclude = [
++    ".git/**",
++    ".mela/**",
++    "target/**",
++    "node_modules/**",
++    "dist/**",
++    "build/**",
++    ".venv/**",
++    "__pycache__/**",
++]
++
++[language]
++mode = "auto"
++adapters = [
++    "rust",
++    "python",
++    "go",
++    "typescript",
++    "javascript",
++    "markdown",
++]
++
++[scope]
++require_fn_scope = "none"
++hierarchy_by_id = true
++nested_boundary = "exclusive"
++
++[annotation]
++tag_prefix = "@"
++allow_header_scope = true
++allow_default_ref = true
++
++[hash]
++algorithm = "sha256"
++hex_length = 16
++
++[validation]
++check_calls = true
++report_unresolved_calls = false
++check_external_deps = true
++require_implements_hash = false
++unreferenced_call_severity = "warning"
++external_dep_severity = "warning"
++ignore_calls = [
++    "new",
++    "default",
++    "clone",
++    "from",
++    "into",
++    "unwrap",
++    "expect",
++    "ok",
++    "err",
++    "some",
++    "len",
++    "is_empty",
++    "to_string",
++    "as_str",
++    "print",
++    "println",
++    "eprintln",
++    "format",
++    "vec",
++    "super",
++    "__init__",
++    "str",
++    "int",
++    "float",
++    "bool",
++    "list",
++    "dict",
++    "set",
++    "tuple",
++    "min",
++    "max",
++    "sum",
++    "sorted",
++    "enumerate",
++    "zip",
++    "range",
++    "isinstance",
++    "make",
++    "append",
++    "panic",
++]
++
++[intent]
++language = "en"
++require_non_empty = true
++required_sections = []
++max_lines = 0
++
++[graph]
++default_depth = 3
++detect_scc = true
++
++[prompt]
++file = ".mela/prompt.md"
++focus_areas = [
++    "Correctness invariants and edge-case assumptions",
++    "Architectural rationale and abstraction boundaries",
++    "Security, resource, and performance constraints",
++]
++extra_rules = []
+diff --git a/.mela/prompt.md b/.mela/prompt.md
+new file mode 100644
+index 0000000..3031219
+--- /dev/null
++++ b/.mela/prompt.md
+@@ -0,0 +1,73 @@
++# Meta-lang AI Workflow & Annotation Specification (chi)
++
++This project uses `mela` to maintain structured design intent (`Intent`) and deterministic local dependency hashes (`Hash`). Follow this specification whenever reading, authoring, or modifying code.
++
++## 1. Division of Responsibilities
++
++1. **Scope**: Declare a `Scope` with meaningful `Intent` on key modules, types, functions, implementation regions, and high-level specs.
++   - Language adapters are enabled: prefer concise header `@scope <id>` directly above declarations (functions, structs, classes, modules), or `@scope.begin <id> ... @scope.end` for arbitrary code regions.
++   - **Scope Hashes are computed automatically via `mela hash --write`**. Never compute SHA-256 hashes manually.
++2. **Reference**: Declare `@ref` whenever calling or depending on another `Scope` or tracked external package (and `@implements` when realizing a higher-level spec/design scope).
++   - **Reference Hashes MUST be explicitly written and updated by you (the AI)**. `mela` never silently overwrites Reference Hashes.
++   - Before writing or updating a Reference Hash, confirm you understand the target's contract and any upstream changes. If the target is already in your context window, update the Reference directly without re-reading files.
++   - Partial adoption is supported: paths in `.melaignore` (or `[project] exclude`) and items marked `@scope.ignore` / `@scope.ignore-file` are intentionally untracked.
++
++## 2. Annotation Syntax
++
++### 2.1 Declaring a Scope
++```python
++# @scope auth.verify_token
++# @hash sha256:<generated>
++# @implements spec.auth sha256:<spec_hash>
++# @ref default pyjwt@2.9.0
++# Verify bearer token HMAC-SHA256 signature and `exp` claim; reject malformed or expired tokens.
++def verify_token(token: str, secret: str) -> str:
++    ...
++```
++- Explicit wrapped block (any language): `@scope.begin <id> [kind=<k>] ... @scope.end [<id>]`.
++- High-level Markdown specs (`DESIGN.md`, `SPEC.md`): wrap sections in `<!-- @scope.begin spec.auth kind=spec --> ... <!-- @scope.end -->`.
++- Place `@implements` on the top-level realizing class/module/entry function rather than repeating it on every child method inside the same class.
++- **Coexisting with JSDoc / Go doc / `rustdoc`**: When a declaration already has a doc comment (`/** ... */`, `///`, or Go `// Name ...`), place the `@scope` header block **above** the doc comment (separated by a blank line in Go so `gofmt` and doc tooling stay untouched; `mela` still binds across doc comments and blank lines to the declaration below).
++
++### 2.2 Declaring References & Hash-Cascade Invariance
++- **Key Hash Rule**: Adding or removing a `@ref` line (or editing its `: <reason>`) changes that Scope's `ScopeHash`, whereas **updating only the hash token on an existing `@ref` / `@implements` line (`pending` -> `sha256:...`, or `old` -> `new`) NEVER changes the caller's `ScopeHash`**. Always declare all known `@ref` lines up front (using `pending` if a target hash is not computed yet) before running `mela hash --write`.
++- You can place `@ref` either **grouped in the Scope header** (ideal when a function has several dependencies and you want an uncluttered body) or **at the call site**:
++- **Single-line with rationale**:
++  ```python
++  # @ref auth.verify_token sha256:<target_hash> : Authenticate caller before reading private profile
++  claims = verify_token(token)
++  ```
++- **Multi-line block or wrapped `@ref.begin ... @ref.end`**:
++  ```python
++  # @ref auth.verify_token sha256:<target_hash>
++  # Authenticate caller before reading private profile.
++  claims = verify_token(token)
++  ```
++- **`default` shorthand** (when call purpose is self-evident; hash is still mandatory):
++  ```python
++  # @ref default storage.load_profile sha256:<target_hash>
++  ```
++- **External dependency**: `# @ref default pyjwt@2.9.0`
++- **Suppressing intentional call hints**: `# @ref.ignore <symbol_or_scope> [: <reason>]` silences heuristic `UnreferencedCall` warnings without adding artificial edges to the architecture graph (`UnreferencedCall` stays a non-blocking warning by default even under `--strict`).
++
++## 3. Intent Quality Guidelines
++
++- Write all Intent comments in concise, clear **English**.
++- **High signal, zero filler**: Explain *what* responsibility the unit owns, *why* a design/abstraction/algorithm was chosen, and non-obvious invariants, edge cases, security properties, or performance trade-offs.
++- **Never restate syntax**: Do not repeat facts obvious from the function signature or code lines. Prefer `@ref default` when a call's purpose is obvious.
++### Project Focus Areas
++- Correctness invariants and edge-case assumptions
++- Architectural rationale and abstraction boundaries
++- Security, resource, and performance constraints
++
++## 4. Standard CLI Workflow
++
++1. **Explore Surgically (Save Tokens)**:
++   - Run `mela graph -i` (topology + `file:start-end` + 1-line Intent/reason), `mela context` (architecture overview), or `mela search "termA|termB"` (case-insensitive regex, `|` alternation, `camelCase`<->`snake_case` matching, and inner AST symbol spans inside `@scope.file` / class Scopes) BEFORE broad `grep` or full-file reads.
++   - `mela graph`, `mela context`, and `mela search` emit workspace `Root:` plus exact `file:start-end` spans: read only those targeted line ranges (`StartLine`..`EndLine`) instead of loading entire large files.
++   - Drill into callers/impact with `mela context <scope> --reverse` or `mela inspect <s1> [<s2>...]`.
++2. **Create Code**: Write implementation + Scope Intent + `@ref` -> run `mela hash --write` -> fill in any newly created target hashes -> run `mela check`.
++3. **Modify Existing Code (Zero-Waste Sync)**:
++   - Edit code, update Scope Intent if behavior or invariants changed, and include any newly added `@ref` lines up front (use `pending` if a new target hash does not exist yet).
++   - Run your language formatter / compiler / test suite FIRST (e.g., `gofmt`, `tsc`, `cargo check`, unit tests) so code edits and formatting are completely settled before syncing hashes.
++   - Run `mela hash --write` once: `mela` refreshes modified Scope hashes and prints both any scope-local issues (`EmptyScopeIntent`, `UnreferencedCall`) and affected caller `line N:` `@ref` snippets. If `mela hash --write` reports scope-local issues on a Scope, fix those first and re-run `mela hash --write` before finalizing caller `@ref` hashes; otherwise update each stale `@ref` hash directly in one pass and run `mela check` once at the end (avoid chaining `mela hash --write && mela check --strict` before updating stale `@ref`s).
+diff --git a/.melaignore b/.melaignore
+new file mode 100644
+index 0000000..8fa5944
+--- /dev/null
++++ b/.melaignore
+@@ -0,0 +1,4 @@
++# Paths ignored by Meta-lang (`mela`)
++_examples/**
++testdata/**
++**/*_test.go
+diff --git a/DESIGN.md b/DESIGN.md
+new file mode 100644
+index 0000000..303ce81
+--- /dev/null
++++ b/DESIGN.md
+@@ -0,0 +1,87 @@
++# chi Design Contracts
++
++High-level architectural contracts for the `chi` router core and selected
++middlewares. Code-level Scopes reference these specs via `@implements`.
++Tests (`*_test.go`), `_examples/` and `testdata/` are intentionally untracked
++(see `.melaignore`).
++
++<!-- @scope.begin spec.tree kind=spec -->
++<!-- @hash sha256:d9ea5405fe1a00e6 -->
++## Routing Tree & Pattern Matching
++
++- Routes live in a per-Mux radix trie (`node`). Each node's children are split
++  into four ordered groups: static, regexp, param, catch-all. Lookup tries the
++  groups in that order, so static segments always win over `{param}`, and
++  `{param}` wins over `*`.
++- Pattern grammar: `{name}` matches one path segment (never crosses `/`),
++  `{name:regexp}` is anchored (`^...$`) and compiled at registration time,
++  `*` is only legal as the final segment. Malformed patterns, duplicate param
++  keys and invalid regexps panic at registration, never at request time.
++- Endpoints are keyed by a `methodTyp` bitmask. `mALL` fans one handler out to
++  every known method; `mSTUB` marks Mount() placeholder handlers so they can be
++  hidden from `Routes()`. Custom methods are added via `RegisterMethod` and
++  must be registered before routes that use them.
++- Lookup is backtracking: param values are pushed to the route context and
++  popped when a branch fails. A path that matches a node but not the method
++  records `methodsAllowed` so the Mux can answer 405 with an `Allow` header.
++<!-- @scope.end -->
++
++<!-- @scope.begin spec.mux kind=spec -->
++<!-- @hash sha256:f3af037b2dd2e509 -->
++## Mux Middleware Chain & Sub-routers / Mounting
++
++- A Mux's handler is computed lazily exactly once: `chain(middlewares, routeHTTP)`
++  is built on the first route registration (or `With`). After that, `Use()`
++  panics — all router-level middleware must be declared before routes.
++- Middleware ordering: `Chain(a, b, c).Handler(h)` executes `a -> b -> c -> h`.
++- Inline muxes (`With`/`Group`) share the parent's tree and pool; their
++  middlewares wrap individual endpoints (stored as `ChainHandler` so `Walk`
++  can recover them) instead of the router-level stack.
++- `Mount(pattern, h)` registers `pattern`, `pattern/` and `pattern/*` as
++  catch-all stubs. At request time the mount handler rewrites
++  `RoutePath` to the remainder captured by `*` and clears the connecting
++  `*` URL param, then delegates. Mounting on an existing pattern or onto the
++  same tree panics. NotFound/MethodNotAllowed handlers propagate downward to
++  sub-routers that did not set their own.
++<!-- @scope.end -->
++
++<!-- @scope.begin spec.context kind=spec -->
++<!-- @hash sha256:14434f02cc845f2b -->
++## Route Context & URL Params
++
++- Exactly one `*chi.Context` exists per request, created by the outermost Mux
++  from a `sync.Pool` and stored under `RouteCtxKey`. Nested sub-routers reuse
++  it; they never allocate a new one.
++- The context is `Reset()` before use and returned to the pool after the
++  request; references to it (or its slices) must not escape the handler
++  unless `Clone()` is called first. Every reference field added to `Context`
++  must be deep-copied in `Clone()`.
++- `URLParams` accumulates params across all sub-routers; `routeParams` holds
++  only the current router's match. `URLParam` scans newest-to-oldest so inner
++  routers shadow outer keys of the same name.
++- `RoutePattern()` is only final after the downstream handler has run, since
++  each sub-router appends to `RoutePatterns` while routing.
++<!-- @scope.end -->
++
++<!-- @scope.begin spec.middleware kind=spec -->
++<!-- @hash sha256:b14360bbefec65ed -->
++## Selected Middleware Contracts
++
++All middlewares are plain `func(http.Handler) http.Handler` and compose with
++`Mux.Use`/`With`/`Chain`.
++
++- **Timeout**: derives a deadline context; handlers must observe
++  `ctx.Done()` themselves. A 504 is written only if the deadline actually
++  expired (best effort: it cannot override an already-written header).
++- **Recoverer**: converts handler panics into a logged stack + 500, except
++  `http.ErrAbortHandler`, which is re-panicked so net/http aborts the
++  connection; upgraded (WebSocket) connections get no status write. Should
++  be installed after `Logger` so the log entry can record the panic.
++- **Throttle**: a global (not per-client) in-flight request ceiling built on
++  buffered token channels: `Limit` processing tokens plus `Limit+BacklogLimit`
++  admission tokens. Requests beyond the backlog fail fast; backlogged requests
++  wait up to `BacklogTimeout` or until client cancellation.
++- **Compress**: negotiates `Accept-Encoding` against an encoder precedence list
++  (latest `SetEncoder` wins), only compresses allowlisted content types, pools
++  resettable encoders, and rejects catch-all type wildcards at construction.
++<!-- @scope.end -->
+diff --git a/chain.go b/chain.go
+index a227841..d0d4f6f 100644
+--- a/chain.go
++++ b/chain.go
+@@ -9,6 +9,12 @@ func Chain(middlewares ...func(http.Handler) http.Handler) Middlewares {
+ 
+ // Handler builds and returns a http.Handler from the chain of middlewares,
+ // with `h http.Handler` as the final handler.
++//
++// @scope chain.handler
++// @ref default chain.compose sha256:b01a36a1e979c601
++// @hash sha256:376e0c4e270c5205
++// Wraps the result in ChainHandler (not a bare handler) so Walk() and docgen can
++// recover the endpoint and its inline middlewares after composition.
+ func (mws Middlewares) Handler(h http.Handler) http.Handler {
+ 	return &ChainHandler{h, chain(mws, h), mws}
+ }
+@@ -21,6 +27,12 @@ func (mws Middlewares) HandlerFunc(h http.HandlerFunc) http.Handler {
+ 
+ // ChainHandler is a http.Handler with support for handler composition and
+ // execution.
++//
++// @scope chain
++// @hash sha256:5be4ffbbcf375dce
++// @implements spec.mux sha256:f3af037b2dd2e509
++// Pre-composed handler that also retains its parts (Endpoint, Middlewares) for
++// introspection; the composed chain is built once, not per request.
+ type ChainHandler struct {
+ 	Endpoint    http.Handler
+ 	chain       http.Handler
+@@ -33,6 +45,12 @@ func (c *ChainHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 
+ // chain builds a http.Handler composed of an inline middleware stack and endpoint
+ // handler in the order they are passed.
++//
++// @scope chain.compose
++// @hash sha256:b01a36a1e979c601
++// @implements spec.mux sha256:f3af037b2dd2e509
++// Wraps right-to-left so middlewares[0] is outermost and runs first; returns
++// the endpoint unchanged (zero allocation) when the stack is empty.
+ func chain(middlewares []func(http.Handler) http.Handler, endpoint http.Handler) http.Handler {
+ 	// Return ahead of time if there aren't any middlewares for the chain
+ 	if len(middlewares) == 0 {
+diff --git a/chi.go b/chi.go
+index 6911bb5..84e4f3d 100644
+--- a/chi.go
++++ b/chi.go
+@@ -65,6 +65,12 @@ func NewRouter() *Mux {
+ 
+ // Router consisting of the core routing methods used by chi's Mux,
+ // using only the standard net/http.
++//
++// @scope chi.router
++// @hash sha256:0a0c9b7c33bad451
++// @implements spec.mux sha256:f3af037b2dd2e509
++// Public routing contract. Only net/http types appear in signatures so any
++// http.Handler/middleware composes without adapters; Mux is the sole impl.
+ type Router interface {
+ 	http.Handler
+ 	Routes
+diff --git a/context.go b/context.go
+index c5c9a74..92f0efa 100644
+--- a/context.go
++++ b/context.go
+@@ -8,6 +8,13 @@ import (
+ )
+ 
+ // URLParam returns the url parameter from a http.Request object.
++//
++// @scope context.url_param
++// @ref default context.route_context sha256:49d8c106d3f8c9b7
++// @ref context.lookup_param sha256:5b3508be0b96430a : resolved via URLParamFromCtx
++// @hash sha256:ad88e610444e6ee4
++// Convenience accessor; returns "" both for a missing key and when the request
++// was not routed by chi (no route context), so callers cannot distinguish them.
+ func URLParam(r *http.Request, key string) string {
+ 	return URLParamFromCtx(r.Context(), key)
+ }
+@@ -22,6 +29,11 @@ func URLParamFromCtx(ctx context.Context, key string) string {
+ 
+ // RouteContext returns chi's routing Context object from a
+ // http.Request Context.
++//
++// @scope context.route_context
++// @hash sha256:49d8c106d3f8c9b7
++// Returns nil (not a zero Context) outside chi routing; every caller, including
++// middlewares, must nil-check before dereferencing.
+ func RouteContext(ctx context.Context) *Context {
+ 	val, _ := ctx.Value(RouteCtxKey).(*Context)
+ 	return val
+@@ -42,6 +54,13 @@ var (
+ // an optional routing path.
+ //
+ // NOTE: New reference fields (slices, maps, pointers) must be deep-copied in Clone.
++//
++// @scope context
++// @hash sha256:4c15e7c1321bafec
++// @implements spec.context sha256:14434f02cc845f2b
++// Pooled, per-request routing state shared by all nested sub-routers. Split
++// between request-wide stacks (URLParams, RoutePatterns) and router-local
++// scratch (routeParams, routePattern) that FindRoute resets per router.
+ type Context struct {
+ 	Routes Routes
+ 
+@@ -79,6 +98,11 @@ type Context struct {
+ }
+ 
+ // Reset a routing context to its initial state.
++//
++// @scope context.reset
++// @hash sha256:297c5be753bb9b15
++// Truncates slices to length 0 (keeping capacity) to avoid per-request
++// allocations; must clear every field so no state leaks between pooled requests.
+ func (x *Context) Reset() {
+ 	x.Routes = nil
+ 	x.RoutePath = ""
+@@ -101,6 +125,12 @@ func (x *Context) Reset() {
+ // Clone must be called before the request handler returns; after that, the
+ // original context is reset and put back into the pool for reuse by another
+ // request, racing with the copy.
++//
++// @scope context.clone
++// @hash sha256:ce148dbbfbe846d4
++// Deep-copies every slice and detaches parentCtx so the copy survives pool
++// reuse and request cancellation. Must be extended whenever Context gains a
++// reference-typed field.
+ func (x *Context) Clone() *Context {
+ 	clone := *x
+ 
+@@ -121,6 +151,11 @@ func (x *Context) Clone() *Context {
+ 
+ // URLParam returns the corresponding URL parameter value from the request
+ // routing context.
++//
++// @scope context.lookup_param
++// @hash sha256:5b3508be0b96430a
++// Scans newest-to-oldest so params captured by inner sub-routers shadow outer
++// params with the same key.
+ func (x *Context) URLParam(key string) string {
+ 	for i, k := range slices.Backward(x.URLParams.Keys) {
+ 		if k == key {
+@@ -144,6 +179,11 @@ func (x *Context) URLParam(key string) string {
+ //			measure(w, r, routePattern)
+ //		})
+ //	}
++//
++// @scope context.route_pattern
++// @hash sha256:dba475865691c3d9
++// Joins the per-router pattern stack, collapsing the "/*/" mount joints and
++// trailing slashes. Nil-receiver safe. Only complete after downstream routing.
+ func (x *Context) RoutePattern() string {
+ 	if x == nil {
+ 		return ""
+diff --git a/middleware/compress.go b/middleware/compress.go
+index 2b3653f..f23d5a3 100644
+--- a/middleware/compress.go
++++ b/middleware/compress.go
+@@ -41,7 +41,14 @@ var defaultCompressibleContentTypes = []string{
+ // your handler you should set w.Header().Set("Content-Type", http.DetectContentType(yourBody))
+ // or set it manually.
+ //
+-// Passing a compression level of 5 is sensible value
++// Passing a compression level of 5 is sensible value.
++//
++// @scope middleware.compress
++// @hash sha256:38d1fc33582c2ac1
++// @implements spec.middleware sha256:b14360bbefec65ed
++// Builds one Compressor per call so encoder pools are shared across all requests
++// of this middleware instance. Compression is decided lazily on first write from
++// the response Content-Type, so handlers that omit it get uncompressed output.
+ func Compress(level int, types ...string) func(next http.Handler) http.Handler {
+ 	compressor := NewCompressor(level, types...)
+ 	return compressor.Handler
+diff --git a/middleware/recoverer.go b/middleware/recoverer.go
+index e82de6b..8a2ed6a 100644
+--- a/middleware/recoverer.go
++++ b/middleware/recoverer.go
+@@ -19,6 +19,13 @@ import (
+ // possible. Recoverer prints a request ID if one is provided.
+ //
+ // Alternatively, look at https://github.com/go-chi/httplog middleware pkgs.
++//
++// @scope middleware.recoverer
++// @hash sha256:ba1e594d90f06124
++// @implements spec.middleware sha256:b14360bbefec65ed
++// Re-panics http.ErrAbortHandler so net/http can abort the connection silently.
++// Skips WriteHeader for "Connection: Upgrade" since hijacked connections can't
++// receive a status. Prefers the request's LogEntry (set by Logger) for output.
+ func Recoverer(next http.Handler) http.Handler {
+ 	fn := func(w http.ResponseWriter, r *http.Request) {
+ 		defer func() {
+diff --git a/middleware/strip.go b/middleware/strip.go
+index 32d21e9..5cb12a5 100644
+--- a/middleware/strip.go
++++ b/middleware/strip.go
+@@ -11,6 +11,15 @@ import (
+ // StripSlashes is a middleware that will match request paths with a trailing
+ // slash, strip it from the path and continue routing through the mux, if a route
+ // matches, then it will serve the handler.
++//
++// @scope middleware.strip_slashes
++// @ref default context.route_context sha256:49d8c106d3f8c9b7
++// @ref mux.route_http sha256:e1245b600c236737 : consumer of the rewritten RoutePath
++// @hash sha256:79608e891bfc7619
++// @implements spec.context sha256:14434f02cc845f2b
++// Must run as router-level middleware (Use), before routing: it rewrites
++// rctx.RoutePath, which routeHTTP prefers over r.URL.Path. Outside chi it falls
++// back to mutating r.URL.Path.
+ func StripSlashes(next http.Handler) http.Handler {
+ 	fn := func(w http.ResponseWriter, r *http.Request) {
+ 		var path string
+diff --git a/middleware/throttle.go b/middleware/throttle.go
+index 22c5595..69ee9d7 100644
+--- a/middleware/throttle.go
++++ b/middleware/throttle.go
+@@ -44,6 +44,14 @@ func ThrottleBacklog(limit, backlogLimit int, backlogTimeout time.Duration) func
+ }
+ 
+ // ThrottleWithOpts is a middleware that limits number of currently processed requests using passed ThrottleOpts.
++//
++// @scope middleware.throttle
++// @hash sha256:0daa6d5b4cd99140
++// @implements spec.middleware sha256:b14360bbefec65ed
++// Two-stage admission via pre-filled buffered channels: a backlog token
++// (capacity Limit+BacklogLimit) gates entry, a processing token (capacity Limit)
++// gates execution. Tokens are returned via defer so panics don't leak capacity.
++// Limits are shared by every route behind this middleware instance.
+ func ThrottleWithOpts(opts ThrottleOpts) func(http.Handler) http.Handler {
+ 	if opts.Limit < 1 {
+ 		panic("chi/middleware: Throttle expects limit > 0")
+diff --git a/middleware/timeout.go b/middleware/timeout.go
+index add596d..6fff844 100644
+--- a/middleware/timeout.go
++++ b/middleware/timeout.go
+@@ -29,6 +29,13 @@ import (
+ //
+ //		w.Write([]byte("done"))
+ //	})
++//
++// @scope middleware.timeout
++// @hash sha256:d97954914aadd6ea
++// @implements spec.middleware sha256:b14360bbefec65ed
++// Cooperative cancellation only: the handler goroutine is never preempted. The
++// deferred 504 is best effort and is a no-op on the wire if the handler already
++// wrote a status; handlers must still return promptly on ctx.Done().
+ func Timeout(timeout time.Duration) func(next http.Handler) http.Handler {
+ 	return func(next http.Handler) http.Handler {
+ 		fn := func(w http.ResponseWriter, r *http.Request) {
+diff --git a/mux.go b/mux.go
+index 7cfc614..cfcea8a 100644
+--- a/mux.go
++++ b/mux.go
+@@ -18,6 +18,15 @@ var _ Router = &Mux{}
+ // modular and composable HTTP services with a large set of handlers. It's
+ // particularly useful for writing large REST API services that break a handler
+ // into many smaller parts composed of middlewares and end handlers.
++//
++// @scope mux
++// @hash sha256:19798e811a701dc9
++// @implements spec.mux sha256:f3af037b2dd2e509
++// @ref tree sha256:5e400d2e62d31b3c : each root Mux owns one routing trie; inline muxes alias it
++// @ref context sha256:4c15e7c1321bafec : pool hands out reusable per-request route contexts
++// Lifecycle invariant: handler == nil means "still accepting Use()"; once set,
++// the router-level middleware stack is frozen. inline/parent distinguish
++// With()/Group() views from independently mounted sub-routers.
+ type Mux struct {
+ 	// The computed mux handler made of the chained middleware stack and
+ 	// the tree router
+@@ -60,6 +69,14 @@ func NewMux() *Mux {
+ // ServeHTTP is the single method of the http.Handler interface that makes
+ // Mux interoperable with the standard library. It uses a sync.Pool to get and
+ // reuse routing contexts for each request.
++//
++// @scope mux.serve_http
++// @hash sha256:29601c14f2a534ac
++// @implements spec.context sha256:14434f02cc845f2b
++// @ref default context.reset sha256:297c5be753bb9b15
++// Only the outermost Mux acquires/releases a pooled context; nested sub-routers
++// detect an existing one and reuse it. The context is returned to the pool
++// after the handler returns, so goroutines must Clone() it first.
+ func (mx *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 	// Ensure the mux has some routes defined on the mux
+ 	if mx.handler == nil {
+@@ -97,6 +114,11 @@ func (mx *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ // route to a specific handler, which provides opportunity to respond early,
+ // change the course of the request execution, or set request-scoped values for
+ // the next http.Handler.
++//
++// @scope mux.use
++// @hash sha256:6025d934d63c0d3e
++// Panics after the first route is registered, because the router-level chain
++// is computed once and later additions would be silently ignored.
+ func (mx *Mux) Use(middlewares ...func(http.Handler) http.Handler) {
+ 	if mx.handler != nil {
+ 		panic("chi: all middlewares must be defined before routes on a mux")
+@@ -239,6 +261,13 @@ func (mx *Mux) MethodNotAllowed(handlerFn http.HandlerFunc) {
+ }
+ 
+ // With adds inline middlewares for an endpoint handler.
++//
++// @scope mux.with
++// @ref mux.update_route_handler sha256:f10f3ebb64db69b6 : freeze parent stack before deriving an inline view
++// @hash sha256:0c28fc86de5f0bf0
++// Freezes the parent's stack, then returns an inline view sharing tree and
++// pool. Inline middlewares are copied (not aliased) so sibling groups cannot
++// leak middlewares into each other.
+ func (mx *Mux) With(middlewares ...func(http.Handler) http.Handler) Router {
+ 	// Similarly as in handle(), we must build the mux handler once additional
+ 	// middleware registration isn't allowed for this stack, like now.
+@@ -292,6 +321,16 @@ func (mx *Mux) Route(pattern string, fn func(r Router)) Router {
+ // Note that Mount() simply sets a wildcard along the `pattern` that will continue
+ // routing at the `handler`, which in most cases is another chi.Router. As a result,
+ // if you define two Mount() routes on the exact same pattern the mount will panic.
++//
++// @scope mux.mount
++// @ref mux.handle sha256:483fe23751726f80 : register the p, p/ and p/* catch-all stubs
++// @ref default mux.next_route_path sha256:c0aeacb36a53539a
++// @hash sha256:33a4730c1a820dcd
++// @ref tree.find_pattern sha256:80bb69c206829370 : reject mounting over an existing subtree
++// @ref default context.route_context sha256:49d8c106d3f8c9b7
++// Registers three catch-all stubs (p, p/, p/*). The mount handler advances
++// RoutePath and blanks the connecting "*" param so the child router sees a
++// path relative to the mount point. Self-mount (same tree) panics (#843).
+ func (mx *Mux) Mount(pattern string, handler http.Handler) {
+ 	if handler == nil {
+ 		panic(fmt.Sprintf("chi: attempting to Mount() a nil handler on '%s'", pattern))
+@@ -379,6 +418,13 @@ func (mx *Mux) Match(rctx *Context, method, path string) bool {
+ //
+ // Note: the *Context state is updated during execution, so manage
+ // the state carefully or make a NewRouteContext().
++//
++// @scope mux.find
++// @ref default mux.next_route_path sha256:c0aeacb36a53539a
++// @hash sha256:43c91933f3395e16
++// @ref default tree.find_route sha256:95343a8cc516ef05
++// Dry-run routing that recurses into subroutes to build the full pattern.
++// Mutates rctx exactly like real routing; callers should pass a fresh context.
+ func (mx *Mux) Find(rctx *Context, method, path string) string {
+ 	m, ok := methodMap[method]
+ 	if !ok {
+@@ -427,6 +473,14 @@ func (mx *Mux) MethodNotAllowedHandler(methodsAllowed ...methodTyp) http.Handler
+ 
+ // handle registers a http.Handler in the routing tree for a particular http method
+ // and routing pattern.
++//
++// @scope mux.handle
++// @ref default mux.update_route_handler sha256:f10f3ebb64db69b6
++// @hash sha256:483fe23751726f80
++// @ref default tree.insert_route sha256:e80eae47ce7f8db3
++// @ref chain.handler sha256:376e0c4e270c5205 : inline muxes wrap each endpoint with their own stack
++// Common registration funnel for every Get/Post/Handle/Mount. For inline muxes
++// the middlewares are baked into the endpoint, not the router chain.
+ func (mx *Mux) handle(method methodTyp, pattern string, handler http.Handler) *node {
+ 	if len(pattern) == 0 || pattern[0] != '/' {
+ 		panic(fmt.Sprintf("chi: routing pattern must begin with '/' in '%s'", pattern))
+@@ -452,6 +506,15 @@ func (mx *Mux) handle(method methodTyp, pattern string, handler http.Handler) *n
+ 
+ // routeHTTP routes a http.Request through the Mux routing tree to serve
+ // the matching handler for a particular http method.
++//
++// @scope mux.route_http
++// @ref mux.serve_http sha256:29601c14f2a534ac : endpoint may be a mount stub dispatching into a sub-router's ServeHTTP
++// @hash sha256:e1245b600c236737
++// @ref default tree.find_route sha256:95343a8cc516ef05
++// @ref context.route_pattern sha256:dba475865691c3d9 : mirror into r.Pattern for net/http interop
++// Terminal handler of the router chain. Prefers RoutePath (set by Mount or
++// middlewares) over RawPath/Path so escaped segments route correctly. Copies
++// URL params into r.SetPathValue so r.PathValue works alongside chi.URLParam.
+ func (mx *Mux) routeHTTP(w http.ResponseWriter, r *http.Request) {
+ 	// Grab the route context object
+ 	rctx := r.Context().Value(RouteCtxKey).(*Context)
+@@ -498,6 +561,10 @@ func (mx *Mux) routeHTTP(w http.ResponseWriter, r *http.Request) {
+ 	}
+ }
+ 
++// @scope mux.next_route_path
++// @hash sha256:c0aeacb36a53539a
++// Uses router-local routeParams (not URLParams) so the remainder reflects only
++// the wildcard matched by this router's mount node.
+ func (mx *Mux) nextRoutePath(rctx *Context) string {
+ 	routePath := "/"
+ 	nx := len(rctx.routeParams.Keys) - 1 // index of last param in list
+@@ -522,6 +589,12 @@ func (mx *Mux) updateSubRoutes(fn func(subMux *Mux)) {
+ // stack, as defined by calls to Use(), and the tree router (Mux) itself. After this
+ // point, no other middlewares can be registered on this Mux's stack. But you can still
+ // compose additional middlewares via Group()'s or using a chained middleware handler.
++//
++// @scope mux.update_route_handler
++// @hash sha256:f10f3ebb64db69b6
++// @ref default chain.compose sha256:b01a36a1e979c601
++// Called at most once per non-inline Mux (guarded by handler == nil); this is
++// the moment the router-level middleware stack becomes immutable.
+ func (mx *Mux) updateRouteHandler() {
+ 	mx.handler = chain(mx.middlewares, http.HandlerFunc(mx.routeHTTP))
+ }
+diff --git a/tree.go b/tree.go
+index af4052c..2ebcc13 100644
+--- a/tree.go
++++ b/tree.go
+@@ -67,6 +67,13 @@ var reverseMethodMap = map[methodTyp]string{
+ 
+ // RegisterMethod adds support for custom HTTP method handlers, available
+ // via Router#Method and Router#MethodFunc
++//
++// @scope tree.register_method
++// @hash sha256:eb5fd21a1aba4aba
++// @implements spec.tree sha256:d9ea5405fe1a00e6
++// Mutates package-global method maps without locking: must run during init,
++// before any router registers routes. Each method takes one bit of methodTyp,
++// so the count is bounded by strconv.IntSize-2.
+ func RegisterMethod(method string) {
+ 	if method == "" {
+ 		return
+@@ -94,6 +101,12 @@ const (
+ 	ntCatchAll                // /api/v1/*
+ )
+ 
++// @scope tree
++// @hash sha256:5e400d2e62d31b3c
++// @implements spec.tree sha256:d9ea5405fe1a00e6
++// Radix-trie node. children are bucketed by nodeTyp and iterated in
++// static -> regexp -> param -> catch-all order, which defines match priority.
++// For param nodes, tail is the delimiter byte that terminates the segment.
+ type node struct {
+ 	// subroutes on the leaf node
+ 	subroutes Routes
+@@ -145,6 +158,13 @@ func (s endpoints) Value(method methodTyp) *endpoint {
+ 	return mh
+ }
+ 
++// @scope tree.insert_route
++// @ref default tree.pat_next_segment sha256:d3f31e269bf26029
++// @ref tree.add_child sha256:70414230f8bfd2e6 : attach new edges and re-home split nodes
++// @hash sha256:e80eae47ce7f8db3
++// Registration-time insert: walks/splits static prefixes and reuses existing
++// param edges (matched by label+tail, and regexp source for regexp nodes).
++// Returns the leaf so Mount() can attach subroutes to it.
+ func (n *node) InsertRoute(method methodTyp, pattern string, handler http.Handler) *node {
+ 	var parent *node
+ 	search := pattern
+@@ -241,6 +261,13 @@ func (n *node) InsertRoute(method methodTyp, pattern string, handler http.Handle
+ // For a URL router like chi's, we split the static, param, regexp and wildcard segments
+ // into different nodes. In addition, addChild will recursively call itself until every
+ // pattern segment is added to the url pattern tree as individual nodes, depending on type.
++//
++// @scope tree.add_child
++// @ref default tree.pat_next_segment sha256:d3f31e269bf26029
++// @hash sha256:70414230f8bfd2e6
++// Regexps are compiled here so invalid patterns panic at registration time.
++// Keeps sibling buckets sorted (tailSort pushes '/'-tailed params last) because
++// findRoute relies on that ordering for deterministic priority.
+ func (n *node) addChild(child *node, prefix string) *node {
+ 	search := prefix
+ 
+@@ -380,6 +407,12 @@ func (n *node) setEndpoint(method methodTyp, handler http.Handler, pattern strin
+ 	}
+ }
+ 
++// @scope tree.find_route
++// @ref default tree.find_route.search sha256:c97b3871a4ca1074
++// @hash sha256:95343a8cc516ef05
++// Per-router lookup entry: resets only the router-local routeParams/routePattern,
++// then on success appends them to the request-wide URLParams/RoutePatterns stacks
++// so nested sub-routers accumulate params rather than overwrite them.
+ func (n *node) FindRoute(rctx *Context, method methodTyp, path string) (*node, endpoints, http.Handler) {
+ 	// Reset the context routing pattern and params
+ 	rctx.routePattern = ""
+@@ -407,6 +440,13 @@ func (n *node) FindRoute(rctx *Context, method methodTyp, path string) (*node, e
+ 
+ // Recursive edge traversal by checking all nodeTyp groups along the way.
+ // It's like searching through a multi-dimensional radix trie.
++//
++// @scope tree.find_route.search
++// @hash sha256:c97b3871a4ca1074
++// Depth-first backtracking search. Param values are pushed before descending
++// and truncated on failure; keys are attached only at the matched leaf from the
++// endpoint's paramKeys. A path hit with a missing method records
++// methodsAllowed/methodNotAllowed for the 405 path instead of failing silently.
+ func (n *node) findRoute(rctx *Context, method methodTyp, path string) *node {
+ 	nn := n
+ 	search := path
+@@ -588,6 +628,10 @@ func (n *node) isLeaf() bool {
+ 	return n.endpoints != nil
+ }
+ 
++// @scope tree.find_pattern
++// @hash sha256:80bb69c206829370
++// Structural (not request) match of a raw pattern against the tree; used by
++// Mount() to refuse double-mounting on an existing path.
+ func (n *node) findPattern(pattern string) bool {
+ 	nn := n
+ 	for _, nds := range nn.children {
+@@ -732,6 +776,12 @@ func (n *node) walk(fn func(eps endpoints, subroutes Routes) bool) bool {
+ 
+ // patNextSegment returns the next segment details from a pattern:
+ // node type, param key, regexp string, param tail byte, param starting index, param ending index
++//
++// @scope tree.pat_next_segment
++// @hash sha256:d3f31e269bf26029
++// Single source of truth for the pattern grammar. Supports nested braces inside
++// regexps, auto-anchors regexps with ^...$, and panics on a non-terminal '*'
++// or an unclosed '{'.
+ func patNextSegment(pattern string) (nodeTyp, string, string, byte, int, int) {
+ 	ps := strings.Index(pattern, "{")
+ 	ws := strings.Index(pattern, "*")
+@@ -879,6 +929,12 @@ type Route struct {
+ type WalkFunc func(method string, route string, handler http.Handler, middlewares ...func(http.Handler) http.Handler) error
+ 
+ // Walk walks any router tree that implements Routes interface.
++//
++// @scope tree.walk
++// @hash sha256:4678f7c8e6a4f6d7
++// @implements spec.mux sha256:f3af037b2dd2e509
++// Recursively flattens mounted sub-routers, concatenating router-level and
++// inline (ChainHandler) middlewares so callers see the effective stack per route.
+ func Walk(r Routes, walkFn WalkFunc) error {
+ 	return walk(r, walkFn, "")
+ }

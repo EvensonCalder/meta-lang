@@ -1,111 +1,123 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 462" width="920" height="462">
-<rect x="0.5" y="0.5" width="919" height="461" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 500" width="920" height="500" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+  </defs>
 
-<!-- Header -->
-<text x="28" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#0f172a">3-Arm Go &amp; TypeScript Benchmark &amp; Trace-Driven Optimization</text>
-<text x="28" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">72/72 held-out suites passed across 7 models · 141/141 (100%) mela/melao span &amp; hash parity across 5 repos</text>
+  <rect width="920" height="500" rx="14" fill="url(#bg)" stroke="#cbd5e1" stroke-width="1.5"/>
 
-<!-- Dedicated Legend Bar -->
-<rect x="24" y="66" width="872" height="26" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
-<rect x="40" y="73.5" width="11" height="11" rx="3" fill="#94a3b8"/>
-<text x="57" y="83" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">nomela (baseline = 100%)</text>
-<rect x="248" y="73.5" width="11" height="11" rx="3" fill="#6366f1"/>
-<text x="265" y="83" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#312e81">melao (pure-Rust zero-AST mode)</text>
-<rect x="506" y="73.5" width="11" height="11" rx="3" fill="#0d9488"/>
-<text x="523" y="83" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">mela (single-pass Tree-sitter AST mode)</text>
+  <!-- Header (full width, zero right-side overlap) -->
+  <text x="28" y="34" font-size="18" font-weight="700" fill="#0f172a">Steady-State Evaluation: With vs. Without Meta-lang &amp; melao vs. mela</text>
+  <text x="28" y="54" font-size="12" fill="#475569">Trace-exact prefix-cache split (Ideal Fresh / Cache) + Huber-standardized per-model latency across 90 runs</text>
 
-<!-- Panel A -->
-<rect x="24" y="104" width="442" height="336" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
-<text x="42" y="129" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">A. 3-Arm Cost &amp; Speed Highlights (chi &amp; ky)</text>
-<text x="42" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">Normalized to nomela = 100% (melao top bar, mela bottom bar)</text>
-<text x="192" y="160" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.5" fill="#64748b">100%</text>
+  <!-- Dedicated Legend Bar -->
+  <rect x="28" y="66" width="864" height="28" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="44" y="74" width="12" height="12" rx="3" fill="#94a3b8"/>
+  <text x="62" y="84" font-size="11.5" font-weight="600" fill="#334155">Without Meta-lang (nomela)</text>
+  <rect x="256" y="74" width="12" height="12" rx="3" fill="#6366f1"/>
+  <text x="274" y="84" font-size="11.5" font-weight="600" fill="#4338ca">melao (pure-Rust zero-AST)</text>
+  <rect x="478" y="74" width="12" height="12" rx="3" fill="#0d9488"/>
+  <text x="496" y="84" font-size="11.5" font-weight="600" fill="#0f766e">mela (single-pass Tree-sitter)</text>
+  <text x="708" y="84" font-size="11" fill="#64748b">Lower bars = fewer tokens / faster</text>
 
-<!-- Dashed 100% reference line drawn behind labels/bars -->
-<line x1="192" y1="164" x2="192" y2="408" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <!-- Left Card: Standardized Context & Latency Contrasts -->
+  <rect x="28" y="106" width="464" height="372" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="44" y="130" font-size="13.5" font-weight="700" fill="#0f172a">1. Trace-Exact Context &amp; Standardized Time (T_std)</text>
+  <text x="44" y="147" font-size="11" fill="#64748b">Normalized to nomela = 100% per task (eliminating replica cache &amp; API speed jitter)</text>
 
-<!-- Row A1: chi C2 Luna high Fresh Input (92.9k / 123.7k / 30.5k) -->
-<text x="42" y="177" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">chi C2 Fresh Input (Luna high)</text>
-<rect x="42" y="183" width="150.0" height="8" rx="3" fill="#e2e8f0"/>
-<rect x="42" y="183" width="199.6" height="8" rx="3" fill="#6366f1" opacity="0.85"/>
-<rect x="42" y="193" width="49.3" height="8" rx="3" fill="#0d9488"/>
-<text x="250" y="195" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10" fill="#475569">93k / 124k / 31k</text>
-<rect x="392" y="182" width="58" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="421" y="195" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#065f46">-67.1%</text>
+  <!-- Row 1: SWE-bench Pro V2 navidrome (Carbon) Ideal Fresh -->
+  <text x="44" y="175" font-size="11.5" font-weight="600" fill="#1e293b">navidrome (Carbon, Go+React) — Ideal Fresh</text>
+  <rect x="44" y="182" width="250" height="11" rx="3" fill="#94a3b8"/>
+  <text x="300" y="191" font-size="10.5" fill="#475569">188.8k tok (T_std 869.9s)</text>
+  <rect x="44" y="196" width="179" height="11" rx="3" fill="#0d9488"/>
+  <text x="229" y="205" font-size="10.5" font-weight="700" fill="#0f766e">134.9k (-28.5%, T_std -25.1%)</text>
 
-<!-- Row A2: ky K2 Luna high Fresh Input (74.9k / 74.0k / 36.7k) -->
-<text x="42" y="227" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">ky K2 Fresh Input (Luna high)</text>
-<rect x="42" y="233" width="150.0" height="8" rx="3" fill="#e2e8f0"/>
-<rect x="42" y="233" width="148.1" height="8" rx="3" fill="#6366f1" opacity="0.85"/>
-<rect x="42" y="243" width="73.6" height="8" rx="3" fill="#0d9488"/>
-<text x="202" y="245" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10" fill="#475569">75k / 74k / 37k</text>
-<rect x="392" y="232" width="58" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="421" y="245" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#065f46">-50.9%</text>
+  <!-- Row 2: SWE-bench Pro V2 flipt (Carbon) Ideal Fresh -->
+  <text x="44" y="229" font-size="11.5" font-weight="600" fill="#1e293b">flipt (Carbon, Go+Protobuf) — Ideal Fresh</text>
+  <rect x="44" y="236" width="250" height="11" rx="3" fill="#94a3b8"/>
+  <text x="300" y="245" font-size="10.5" fill="#475569">242.8k tok (Cache* 9.29M)</text>
+  <rect x="44" y="250" width="195" height="11" rx="3" fill="#0d9488"/>
+  <text x="245" y="259" font-size="10.5" font-weight="700" fill="#0f766e">189.3k (-22.0%, Cache* -33.7%)</text>
 
-<!-- Row A3: chi C1 Sol Fresh Input (44.8k / 28.3k / 25.9k) -->
-<text x="42" y="277" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">chi C1 Fresh Input (GPT-6.1 Sol)</text>
-<rect x="42" y="283" width="150.0" height="8" rx="3" fill="#e2e8f0"/>
-<rect x="42" y="283" width="94.9" height="8" rx="3" fill="#6366f1" opacity="0.85"/>
-<rect x="42" y="293" width="86.9" height="8" rx="3" fill="#0d9488"/>
-<text x="202" y="295" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10" fill="#475569">45k / 28k / 26k</text>
-<rect x="392" y="282" width="58" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="421" y="295" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#065f46">-42.1%</text>
+  <!-- Row 3: ansible 35k files (Carbon) 1st Edit Step -->
+  <text x="44" y="283" font-size="11.5" font-weight="600" fill="#1e293b">ansible (Carbon, 35k files) — Localization</text>
+  <rect x="44" y="290" width="250" height="11" rx="3" fill="#94a3b8"/>
+  <text x="300" y="299" font-size="10.5" fill="#475569">step 218 (110 LLM turns)</text>
+  <rect x="44" y="304" width="133" height="11" rx="3" fill="#0d9488"/>
+  <text x="183" y="313" font-size="10.5" font-weight="700" fill="#0f766e">step 116 (-46.8%, 85 turns)</text>
 
-<!-- Row A4: ky K1 Argon Wall Time (413.9s / 208.4s / 392.7s) -->
-<text x="42" y="327" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">ky K1 Wall Time (Gemini 4 Argon)</text>
-<rect x="42" y="333" width="150.0" height="8" rx="3" fill="#e2e8f0"/>
-<rect x="42" y="333" width="75.5" height="8" rx="3" fill="#6366f1"/>
-<rect x="42" y="343" width="142.3" height="8" rx="3" fill="#0d9488" opacity="0.85"/>
-<text x="202" y="345" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10" fill="#475569">414s / 208s / 393s</text>
-<rect x="392" y="332" width="58" height="18" rx="9" fill="#eef2ff" stroke="#c7d2fe"/><text x="421" y="345" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#3730a3">-49.7%</text>
+  <!-- Row 4: ky:K1 (Argon, 3-arm) Ideal Fresh & Std Time -->
+  <text x="44" y="337" font-size="11.5" font-weight="600" fill="#1e293b">ky:K1 (Argon, TypeScript) — 3-Arm Ideal Fresh</text>
+  <rect x="44" y="344" width="250" height="11" rx="3" fill="#94a3b8"/>
+  <text x="300" y="353" font-size="10.5" fill="#475569">89.5k (14 reads, T_std 351.0s)</text>
+  <rect x="44" y="358" width="159" height="11" rx="3" fill="#6366f1"/>
+  <text x="209" y="367" font-size="10.5" font-weight="700" fill="#4338ca">56.8k (-36.5%, T_std 242.2s -31.0%)</text>
+  <rect x="44" y="372" width="218" height="11" rx="3" fill="#0d9488"/>
+  <text x="268" y="381" font-size="10.5" font-weight="600" fill="#0f766e">78.1k (-12.8%, 6 reads -57.1%)</text>
 
-<!-- Row A5: ky K1 Carbon Trajectory Steps (104 / 82 / 102) -->
-<text x="42" y="377" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">ky K1 Trajectory Steps (Carbon)</text>
-<rect x="42" y="383" width="150.0" height="8" rx="3" fill="#e2e8f0"/>
-<rect x="42" y="383" width="118.3" height="8" rx="3" fill="#6366f1"/>
-<rect x="42" y="393" width="147.1" height="8" rx="3" fill="#0d9488" opacity="0.85"/>
-<text x="202" y="395" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10" fill="#475569">104 / 82 / 102</text>
-<rect x="392" y="382" width="58" height="18" rx="9" fill="#eef2ff" stroke="#c7d2fe"/><text x="421" y="395" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#3730a3">-21.2%</text>
+  <!-- Row 5: ky:K1 (Luna low, 3-arm) Standardized Time -->
+  <text x="44" y="405" font-size="11.5" font-weight="600" fill="#1e293b">ky:K1 (GPT-6 Luna low) — 3-Arm Std Time</text>
+  <rect x="44" y="412" width="250" height="11" rx="3" fill="#94a3b8"/>
+  <text x="300" y="421" font-size="10.5" fill="#475569">282.6s (8 reads, 55.3k fresh*)</text>
+  <rect x="44" y="426" width="218" height="11" rx="3" fill="#6366f1"/>
+  <text x="268" y="435" font-size="10.5" font-weight="600" fill="#4338ca">246.3s (-12.8%, 50.6k fresh*)</text>
+  <rect x="44" y="440" width="134" height="11" rx="3" fill="#0d9488"/>
+  <text x="184" y="449" font-size="10.5" font-weight="700" fill="#0f766e">151.8s (-46.3%, 3 reads, 47.1k)</text>
 
-<text x="42" y="426" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#475569">AST Call Governance: mela 24/24 (0 missed) vs. melao 23/24 (1 missed)</text>
+  <!-- Right Card: melao vs mela Trade-off & Boundary Summary -->
+  <rect x="508" y="106" width="384" height="372" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="524" y="130" font-size="13.5" font-weight="700" fill="#0f172a">2. melao vs. mela Parity &amp; Governance</text>
+  <text x="524" y="147" font-size="11" fill="#64748b">78 symmetric 3-arm runs (7 models) + 5-repo static audit</text>
 
-<!-- Panel B -->
-<rect x="480" y="104" width="416" height="336" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
-<text x="498" y="129" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">B. Trace-Driven Tuning (Before → After)</text>
-<text x="498" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">Eliminating 2-hop hash bounces &amp; indexing TS/Go consts</text>
-<text x="678" y="160" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="9.5" fill="#64748b">Before</text>
-<line x1="678" y1="164" x2="678" y2="408" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <!-- Metric Boxes -->
+  <rect x="524" y="160" width="170" height="62" rx="8" fill="#f0fdfa" stroke="#99f6e4"/>
+  <text x="536" y="180" font-size="11" font-weight="600" fill="#0f766e">Span &amp; ScopeHash Parity</text>
+  <text x="536" y="201" font-size="16.5" font-weight="800" fill="#0d9488">141 / 141 (100%)</text>
+  <text x="536" y="215" font-size="9.5" fill="#475569">Rust, Python, TS, Go (5 repos)</text>
 
-<!-- Row B1 -->
-<text x="498" y="178" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">chi C2 Fresh Input (Luna high)</text>
-<rect x="498" y="185" width="180.0" height="13" rx="4" fill="#e2e8f0"/>
-<rect x="498" y="185" width="81.8" height="13" rx="4" fill="#0d9488"/>
-<text x="688" y="195" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">67.2k → 30.5k</text>
-<rect x="820" y="183" width="58" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="849" y="196" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#065f46">-54.6%</text>
+  <rect x="706" y="160" width="170" height="62" rx="8" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="718" y="180" font-size="11" font-weight="600" fill="#4338ca">Stale @ref Recall &amp; Speed</text>
+  <text x="718" y="201" font-size="16.5" font-weight="800" fill="#4f46e5">137 / 137 (100%)</text>
+  <text x="718" y="215" font-size="9.5" fill="#475569">12–26ms melao vs 12–57ms mela</text>
 
-<!-- Row B2 -->
-<text x="498" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">chi C2 Wall Time (Luna high)</text>
-<rect x="498" y="235" width="180.0" height="13" rx="4" fill="#e2e8f0"/>
-<rect x="498" y="235" width="118.8" height="13" rx="4" fill="#0d9488"/>
-<text x="688" y="245" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">210s → 138s</text>
-<rect x="820" y="233" width="58" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="849" y="246" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#065f46">-34.0%</text>
+  <!-- 3-Arm Governance & Exploration Table inside Card -->
+  <rect x="524" y="234" width="352" height="122" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="536" y="253" font-size="11" font-weight="700" fill="#334155">78-Run 3-Arm Matrix (26 Triplets: Go chi + TS ky)</text>
+  <line x1="524" y1="261" x2="876" y2="261" stroke="#e2e8f0"/>
 
-<!-- Row B3 -->
-<text x="498" y="278" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">chi C1 Cached Context (Luna high)</text>
-<rect x="498" y="285" width="180.0" height="13" rx="4" fill="#e2e8f0"/>
-<rect x="498" y="285" width="129.2" height="13" rx="4" fill="#0d9488"/>
-<text x="688" y="295" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">533k → 382k</text>
-<rect x="820" y="283" width="58" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="849" y="296" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#065f46">-28.2%</text>
+  <text x="536" y="278" font-size="10.5" font-weight="600" fill="#64748b">Metric</text>
+  <text x="684" y="278" font-size="10.5" font-weight="600" fill="#64748b">nomela</text>
+  <text x="752" y="278" font-size="10.5" font-weight="600" fill="#4338ca">melao</text>
+  <text x="822" y="278" font-size="10.5" font-weight="600" fill="#0f766e">mela</text>
 
-<!-- Row B4 -->
-<text x="498" y="328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">ky K2 Wall Time (Luna low)</text>
-<rect x="498" y="335" width="180.0" height="13" rx="4" fill="#e2e8f0"/>
-<rect x="498" y="335" width="136.3" height="13" rx="4" fill="#0d9488"/>
-<text x="688" y="345" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">163s → 124s</text>
-<rect x="820" y="333" width="58" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="849" y="346" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#065f46">-24.3%</text>
+  <text x="536" y="297" font-size="10.5" fill="#1e293b">Held-Out Test Pass</text>
+  <text x="684" y="297" font-size="10.5" fill="#475569">25 / 26</text>
+  <text x="752" y="297" font-size="10.5" font-weight="700" fill="#4338ca">26 / 26</text>
+  <text x="822" y="297" font-size="10.5" font-weight="600" fill="#0f766e">25 / 26</text>
 
-<!-- Row B5 -->
-<text x="498" y="378" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">ky K2 rg + mela CLI Calls (Luna low)</text>
-<rect x="498" y="385" width="180.0" height="13" rx="4" fill="#e2e8f0"/>
-<rect x="498" y="385" width="75.0" height="13" rx="4" fill="#0d9488"/>
-<text x="688" y="395" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" fill="#475569">12 → 5 calls</text>
-<rect x="820" y="383" width="58" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/><text x="849" y="396" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="10.5" font-weight="700" fill="#065f46">-58.3%</text>
+  <text x="536" y="315" font-size="10.5" fill="#1e293b">Strict Contract Gate</text>
+  <text x="684" y="315" font-size="10.5" fill="#94a3b8">—</text>
+  <text x="752" y="315" font-size="10.5" font-weight="700" fill="#4338ca">26 / 26</text>
+  <text x="822" y="315" font-size="10.5" font-weight="700" fill="#0f766e">26 / 26</text>
 
-<text x="498" y="426" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#475569">Check Latency: melao 12–26ms (pure Rust) · mela 12–57ms (AST)</text>
+  <text x="536" y="333" font-size="10.5" fill="#1e293b">0 Unreferenced Calls</text>
+  <text x="684" y="333" font-size="10.5" fill="#94a3b8">—</text>
+  <text x="752" y="333" font-size="10.5" fill="#4338ca">24 / 26</text>
+  <text x="822" y="333" font-size="10.5" font-weight="700" fill="#0f766e">26 / 26</text>
+
+  <text x="536" y="350" font-size="10.5" fill="#1e293b">rg / grep Searches</text>
+  <text x="684" y="350" font-size="10.5" fill="#475569">85 calls</text>
+  <text x="752" y="350" font-size="10.5" font-weight="600" fill="#4338ca">62 (-27%)</text>
+  <text x="822" y="350" font-size="10.5" font-weight="700" fill="#0f766e">52 (-39%)</text>
+
+  <!-- Key Trace Insight Callout -->
+  <rect x="524" y="368" width="352" height="96" rx="8" fill="#fffbeb" stroke="#fde68a"/>
+  <text x="536" y="387" font-size="11" font-weight="700" fill="#92400e">Trace-Verified Boundary &amp; Contract Insight</text>
+  <text x="536" y="404" font-size="10.2" fill="#78350f">• Hidden invariant saved chi:C2 on Luna (high): nomela</text>
+  <text x="544" y="418" font-size="10.2" fill="#78350f">dropped updateRouteHandler() (404 on subrouters), while</text>
+  <text x="544" y="432" font-size="10.2" fill="#78350f">melao &amp; mela preserved mux.with's @ref contract.</text>
+  <text x="536" y="449" font-size="10.2" fill="#78350f">• On ~40-file libs, hash sync adds ~2–4 turns (+15–30s T_std)</text>
+  <text x="544" y="461" font-size="10.2" fill="#78350f">for fast localizers; on large repos it saves 22–47% context.</text>
 </svg>

@@ -1,0 +1,58 @@
+{
+  "GPT-6 Astra": {
+    "alpha_turn": 5.9705,
+    "beta_fresh_1k": 0.3992,
+    "beta_cache_1k": 0.0998,
+    "gamma_out_1k": 7.2775,
+    "sample_count": 12,
+    "turn_sample_count": 79
+  },
+  "GPT-6 Luna (high)": {
+    "alpha_turn": 3.7299,
+    "beta_fresh_1k": 0.1258,
+    "beta_cache_1k": 0.03145,
+    "gamma_out_1k": 14.1242,
+    "sample_count": 12,
+    "turn_sample_count": 211
+  },
+  "GPT-6 Luna (low)": {
+    "alpha_turn": 4.9775,
+    "beta_fresh_1k": 0.0196,
+    "beta_cache_1k": 0.00245,
+    "gamma_out_1k": 19.031,
+    "sample_count": 12,
+    "turn_sample_count": 183
+  },
+  "GPT-6.1 Sol": {
+    "alpha_turn": 4.304,
+    "beta_fresh_1k": 0.1938,
+    "beta_cache_1k": 0.04844,
+    "gamma_out_1k": 19.4568,
+    "sample_count": 12,
+    "turn_sample_count": 90
+  },
+  "Gemini 4 Argon": {
+    "alpha_turn": 5.4995,
+    "beta_fresh_1k": 0.1333,
+    "beta_cache_1k": 0.03332,
+    "gamma_out_1k": 5.8573,
+    "sample_count": 12,
+    "turn_sample_count": 121
+  },
+  "Gemini 4 Carbon": {
+    "alpha_turn": 5.4851,
+    "beta_fresh_1k": 0.035,
+    "beta_cache_1k": 0.00241,
+    "gamma_out_1k": 8.4499,
+    "sample_count": 6,
+    "turn_sample_count": 156
+  },
+  "Gemini 4 Hydrogen": {
+    "alpha_turn": 1.5188,
+    "beta_fresh_1k": 0.1056,
+    "beta_cache_1k": 0.00504,
+    "gamma_out_1k": 2.4128,
+    "sample_count": 12,
+    "turn_sample_count": 170
+  }
+}

@@ -34,7 +34,19 @@
         "q5_raw_deflate_max_wbits": true
       },
       "run": "httpx-h1-carb-mela"
-    }
+    },
+    "llm_turns": 9,
+    "initial_prompt_tokens": 9762,
+    "cumulative_input_tokens": 448731,
+    "ideal_fresh_tokens": 68783,
+    "ideal_cache_tokens": 379948,
+    "net_added_tokens": 59021,
+    "tool_output_tokens": 56674,
+    "tool_wall_seconds": 8.0,
+    "llm_wall_seconds": 236.01,
+    "model_label": "Gemini 4 Carbon",
+    "std_llm_seconds": 218.27,
+    "std_duration_seconds": 226.27
   },
   {
     "run": "httpx-h1-carb-nomela",
@@ -71,7 +83,19 @@
         "q5_raw_deflate_max_wbits": true
       },
       "run": "httpx-h1-carb-nomela"
-    }
+    },
+    "llm_turns": 6,
+    "initial_prompt_tokens": 9649,
+    "cumulative_input_tokens": 309906,
+    "ideal_fresh_tokens": 79443,
+    "ideal_cache_tokens": 230463,
+    "net_added_tokens": 69794,
+    "tool_output_tokens": 68582,
+    "tool_wall_seconds": 5.0,
+    "llm_wall_seconds": 240.06,
+    "model_label": "Gemini 4 Carbon",
+    "std_llm_seconds": 231.58,
+    "std_duration_seconds": 236.58
   },
   {
     "run": "httpx-h1-hyd-mela",
@@ -108,7 +132,19 @@
         "q5_raw_deflate_max_wbits": true
       },
       "run": "httpx-h1-hyd-mela"
-    }
+    },
+    "llm_turns": 6,
+    "initial_prompt_tokens": 10472,
+    "cumulative_input_tokens": 199224,
+    "ideal_fresh_tokens": 42406,
+    "ideal_cache_tokens": 156818,
+    "net_added_tokens": 31934,
+    "tool_output_tokens": 30144,
+    "tool_wall_seconds": 16.0,
+    "llm_wall_seconds": 46.05,
+    "model_label": "Gemini 4 Hydrogen",
+    "std_llm_seconds": 39.84,
+    "std_duration_seconds": 55.84
   },
   {
     "run": "httpx-h1-hyd-nomela",
@@ -145,7 +181,19 @@
         "q5_raw_deflate_max_wbits": true
       },
       "run": "httpx-h1-hyd-nomela"
-    }
+    },
+    "llm_turns": 7,
+    "initial_prompt_tokens": 10348,
+    "cumulative_input_tokens": 146691,
+    "ideal_fresh_tokens": 30864,
+    "ideal_cache_tokens": 115827,
+    "net_added_tokens": 20516,
+    "tool_output_tokens": 18402,
+    "tool_wall_seconds": 8.0,
+    "llm_wall_seconds": 47.7,
+    "model_label": "Gemini 4 Hydrogen",
+    "std_llm_seconds": 36.57,
+    "std_duration_seconds": 44.57
   },
   {
     "run": "httpx-h2-carb-mela",
@@ -174,7 +222,19 @@
       "mela_strict_ok": true,
       "mela_check_out": "OK: 24 file(s) scanned, 91 scope(s), 218 reference(s) verified (0 warning(s)).",
       "run": "httpx-h2-carb-mela"
-    }
+    },
+    "llm_turns": 17,
+    "initial_prompt_tokens": 9891,
+    "cumulative_input_tokens": 1382820,
+    "ideal_fresh_tokens": 134060,
+    "ideal_cache_tokens": 1248760,
+    "net_added_tokens": 124169,
+    "tool_output_tokens": 77977,
+    "tool_wall_seconds": 310.0,
+    "llm_wall_seconds": 306.84,
+    "model_label": "Gemini 4 Carbon",
+    "std_llm_seconds": 544.31,
+    "std_duration_seconds": 854.31
   },
   {
     "run": "httpx-h2-carb-nomela",
@@ -205,7 +265,19 @@
       "mela_strict_ok": null,
       "mela_check_out": "",
       "run": "httpx-h2-carb-nomela"
-    }
+    },
+    "llm_turns": 19,
+    "initial_prompt_tokens": 9704,
+    "cumulative_input_tokens": 1505489,
+    "ideal_fresh_tokens": 120599,
+    "ideal_cache_tokens": 1384890,
+    "net_added_tokens": 110895,
+    "tool_output_tokens": 81595,
+    "tool_wall_seconds": 218.0,
+    "llm_wall_seconds": 389.74,
+    "model_label": "Gemini 4 Carbon",
+    "std_llm_seconds": 429.46,
+    "std_duration_seconds": 647.46
   },
   {
     "run": "httpx-h2-hyd-mela",
@@ -234,7 +306,19 @@
       "mela_strict_ok": true,
       "mela_check_out": "OK: 24 file(s) scanned, 91 scope(s), 218 reference(s) verified (0 warning(s)).",
       "run": "httpx-h2-hyd-mela"
-    }
+    },
+    "llm_turns": 18,
+    "initial_prompt_tokens": 10607,
+    "cumulative_input_tokens": 755612,
+    "ideal_fresh_tokens": 65921,
+    "ideal_cache_tokens": 689691,
+    "net_added_tokens": 55314,
+    "tool_output_tokens": 39962,
+    "tool_wall_seconds": 87.0,
+    "llm_wall_seconds": 54.1,
+    "model_label": "Gemini 4 Hydrogen",
+    "std_llm_seconds": 76.98,
+    "std_duration_seconds": 163.98
   },
   {
     "run": "httpx-h2-hyd-nomela",
@@ -263,7 +347,19 @@
       "mela_strict_ok": null,
       "mela_check_out": "",
       "run": "httpx-h2-hyd-nomela"
-    }
+    },
+    "llm_turns": 25,
+    "initial_prompt_tokens": 10409,
+    "cumulative_input_tokens": 802164,
+    "ideal_fresh_tokens": 50398,
+    "ideal_cache_tokens": 751766,
+    "net_added_tokens": 39989,
+    "tool_output_tokens": 30386,
+    "tool_wall_seconds": 51.0,
+    "llm_wall_seconds": 90.94,
+    "model_label": "Gemini 4 Hydrogen",
+    "std_llm_seconds": 74.68,
+    "std_duration_seconds": 125.68
   },
   {
     "run": "httpx-h3-carb-mela",
@@ -292,7 +388,19 @@
       "mela_strict_ok": true,
       "mela_check_out": "OK: 24 file(s) scanned, 91 scope(s), 218 reference(s) verified (0 warning(s)).",
       "run": "httpx-h3-carb-mela"
-    }
+    },
+    "llm_turns": 11,
+    "initial_prompt_tokens": 9733,
+    "cumulative_input_tokens": 230580,
+    "ideal_fresh_tokens": 27930,
+    "ideal_cache_tokens": 202650,
+    "net_added_tokens": 18197,
+    "tool_output_tokens": 13007,
+    "tool_wall_seconds": 23.0,
+    "llm_wall_seconds": 106.97,
+    "model_label": "Gemini 4 Carbon",
+    "std_llm_seconds": 129.44,
+    "std_duration_seconds": 152.44
   },
   {
     "run": "httpx-h3-carb-nomela",
@@ -321,7 +429,19 @@
       "mela_strict_ok": null,
       "mela_check_out": "",
       "run": "httpx-h3-carb-nomela"
-    }
+    },
+    "llm_turns": 16,
+    "initial_prompt_tokens": 9530,
+    "cumulative_input_tokens": 369646,
+    "ideal_fresh_tokens": 32607,
+    "ideal_cache_tokens": 337039,
+    "net_added_tokens": 23077,
+    "tool_output_tokens": 18870,
+    "tool_wall_seconds": 30.0,
+    "llm_wall_seconds": 223.67,
+    "model_label": "Gemini 4 Carbon",
+    "std_llm_seconds": 142.37,
+    "std_duration_seconds": 172.37
   },
   {
     "run": "httpx-h3-hyd-mela",
@@ -350,7 +470,19 @@
       "mela_strict_ok": true,
       "mela_check_out": "OK: 24 file(s) scanned, 91 scope(s), 218 reference(s) verified (0 warning(s)).",
       "run": "httpx-h3-hyd-mela"
-    }
+    },
+    "llm_turns": 9,
+    "initial_prompt_tokens": 10432,
+    "cumulative_input_tokens": 166334,
+    "ideal_fresh_tokens": 22175,
+    "ideal_cache_tokens": 144159,
+    "net_added_tokens": 11743,
+    "tool_output_tokens": 8722,
+    "tool_wall_seconds": 16.0,
+    "llm_wall_seconds": 26.48,
+    "model_label": "Gemini 4 Hydrogen",
+    "std_llm_seconds": 25.83,
+    "std_duration_seconds": 41.83
   },
   {
     "run": "httpx-h3-hyd-nomela",
@@ -379,7 +511,19 @@
       "mela_strict_ok": null,
       "mela_check_out": "",
       "run": "httpx-h3-hyd-nomela"
-    }
+    },
+    "llm_turns": 7,
+    "initial_prompt_tokens": 10242,
+    "cumulative_input_tokens": 94963,
+    "ideal_fresh_tokens": 16548,
+    "ideal_cache_tokens": 78415,
+    "net_added_tokens": 6306,
+    "tool_output_tokens": 4547,
+    "tool_wall_seconds": 14.0,
+    "llm_wall_seconds": 16.19,
+    "model_label": "Gemini 4 Hydrogen",
+    "std_llm_seconds": 18.27,
+    "std_duration_seconds": 32.27
   },
   {
     "run": "httpx-h4-carb-mela",
@@ -408,7 +552,19 @@
       "mela_strict_ok": true,
       "mela_check_out": "OK: 24 file(s) scanned, 93 scope(s), 225 reference(s) verified (0 warning(s)).",
       "run": "httpx-h4-carb-mela"
-    }
+    },
+    "llm_turns": 9,
+    "initial_prompt_tokens": 9928,
+    "cumulative_input_tokens": 244248,
+    "ideal_fresh_tokens": 37973,
+    "ideal_cache_tokens": 206275,
+    "net_added_tokens": 28045,
+    "tool_output_tokens": 21529,
+    "tool_wall_seconds": 41.0,
+    "llm_wall_seconds": 143.45,
+    "model_label": "Gemini 4 Carbon",
+    "std_llm_seconds": 135.46,
+    "std_duration_seconds": 176.46
   },
   {
     "run": "httpx-h4-carb-nomela",
@@ -437,7 +593,19 @@
       "mela_strict_ok": null,
       "mela_check_out": "",
       "run": "httpx-h4-carb-nomela"
-    }
+    },
+    "llm_turns": 12,
+    "initial_prompt_tokens": 9734,
+    "cumulative_input_tokens": 442293,
+    "ideal_fresh_tokens": 48414,
+    "ideal_cache_tokens": 393879,
+    "net_added_tokens": 38680,
+    "tool_output_tokens": 35459,
+    "tool_wall_seconds": 16.0,
+    "llm_wall_seconds": 153.45,
+    "model_label": "Gemini 4 Carbon",
+    "std_llm_seconds": 118.93,
+    "std_duration_seconds": 134.93
   },
   {
     "run": "httpx-h4-hyd-mela",
@@ -466,7 +634,19 @@
       "mela_strict_ok": true,
       "mela_check_out": "OK: 24 file(s) scanned, 93 scope(s), 225 reference(s) verified (0 warning(s)).",
       "run": "httpx-h4-hyd-mela"
-    }
+    },
+    "llm_turns": 18,
+    "initial_prompt_tokens": 10643,
+    "cumulative_input_tokens": 488354,
+    "ideal_fresh_tokens": 37502,
+    "ideal_cache_tokens": 450852,
+    "net_added_tokens": 26859,
+    "tool_output_tokens": 16143,
+    "tool_wall_seconds": 42.0,
+    "llm_wall_seconds": 69.0,
+    "model_label": "Gemini 4 Hydrogen",
+    "std_llm_seconds": 61.05,
+    "std_duration_seconds": 103.05
   },
   {
     "run": "httpx-h4-hyd-nomela",
@@ -495,6 +675,18 @@
       "mela_strict_ok": null,
       "mela_check_out": "",
       "run": "httpx-h4-hyd-nomela"
-    }
+    },
+    "llm_turns": 9,
+    "initial_prompt_tokens": 10445,
+    "cumulative_input_tokens": 145314,
+    "ideal_fresh_tokens": 21596,
+    "ideal_cache_tokens": 123718,
+    "net_added_tokens": 11151,
+    "tool_output_tokens": 8047,
+    "tool_wall_seconds": 18.0,
+    "llm_wall_seconds": 32.42,
+    "model_label": "Gemini 4 Hydrogen",
+    "std_llm_seconds": 28.5,
+    "std_duration_seconds": 46.5
   }
 ]

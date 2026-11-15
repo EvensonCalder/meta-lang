@@ -79,15 +79,14 @@ Existing repositories do **not** need to be annotated all at once. Directories l
 
 ## Empirical Impact
 
-Across **110 controlled evaluations** spanning [`go-chi/chi`](https://github.com/go-chi/chi) (Go), [`sindresorhus/ky`](https://github.com/sindresorhus/ky) (TypeScript), [`SWE-bench Pro V2`](https://github.com/scaleapi/SWE-bench_Pro-os), and [`encode/httpx`](https://github.com/encode/httpx) across **9 frontier & low-effort model configurations** (`GPT-6 Luna low/high`, `GPT-6.1 Sol`, `GPT-6 Astra`, `Gemini 4 Hydrogen / Argon / Carbon`, plus earlier `Claude 5.5` runs), every run passed **100% of held-out test suites (`110/110`)** and **100% of `mela` / `melao` `--strict` gates**. Across 5 repositories (`141` Scopes in Rust, Python, TypeScript, Go), pure-Rust `melao` (`12–26ms`) and Tree-sitter `mela` (`12–57ms`) achieved **100.0% span & `ScopeHash` parity (`141/141`)** and **100.0% stale `@ref` propagation recall (`137/137`)**, while `mela` caught `24/24` cross-scope call updates vs. `23/24` on zero-AST `melao` (per-run overheads on small localized tasks are reported alongside the wins):
+We evaluated steady-state collaboration (**With Meta-lang** vs. **Without Meta-lang**, and pure-Rust **`melao`** vs. Tree-sitter **`mela`**) on pre-governed repositories across **90 standardized multi-turn evaluations** ([`SWE-bench Pro V2`](https://github.com/scaleapi/SWE-bench_Pro-os) on `navidrome`, `flipt`, and 35k-file `ansible`, plus a symmetric **78-run 3-arm matrix** on [`go-chi/chi`](https://github.com/go-chi/chi) and [`sindresorhus/ky`](https://github.com/sindresorhus/ky) across `GPT-6 Luna low/high`, `GPT-6.1 Sol`, `GPT-6 Astra`, and `Gemini 4 Hydrogen / Argon / Carbon`), reconstructing exact per-turn prefix-cache splits (`Ideal Fresh` / `Ideal Cache`) and unified Huber-standardized per-model latencies ($\widehat{T}_{\text{std}}$) directly from saved execution traces to eliminate provider cache-routing and throughput jitter:
 
-![3-Arm Go & TypeScript Benchmark & Trace Optimization](docs/assets/polyglot_3arm.svg)
+- **Large Multi-Module Repositories (`SWE-bench Pro V2`)**: On `Carbon`, pre-governed `mela` reduced `Ideal Fresh` context across **3/3 repositories** (**-28.5%** on `navidrome`, **-22.0%** on `flipt`, **-1.3%** on `ansible`), cut cumulative `Ideal Cache` tokens by **-35.3% (`29.73M -> 19.23M`)**, and cut cold-start localization on 35,000-file `ansible` from **`step 218 -> step 116` (-46.8%)**.
+- **`melao` vs. `mela` Parity & Trade-off**: Across 5 repositories (`141` Scopes in Rust, Python, TypeScript, Go), pure-Rust `melao` (`12–26ms`) and Tree-sitter `mela` (`12–57ms`) achieved **100.0% span & `ScopeHash` parity (`141/141`)** and **100.0% stale `@ref` recall (`137/137`)**. Across the 78-run 3-arm matrix (`26` triplets), `melao` passed **26/26** held-out suites (`24/26` zero unreferenced AST calls, cutting `Argon` `ky:K1` `Ideal Fresh` by **-36.5%** and `Std Time` by **-31.0%**), while `mela` achieved **26/26** zero unreferenced AST calls, cut `rg` searches by **-38.8% (`85 -> 52`)**, and cut `Luna (low)` `ky:K1` `Std Time` by **-46.3% (`282.6s -> 151.8s`)**—while explicit `@ref` invariants prevented a silent sub-router `404` bug that broke unassisted `Luna (high)` on `chi:C2` (small-library sync overheads of `2–4` turns are reported alongside the wins):
 
-![SWE-bench Pro V2 Benchmark](docs/assets/swebench_carbon.svg)
+![Steady-State Evaluation: With vs. Without Meta-lang & melao vs. mela](docs/assets/polyglot_3arm.svg)
 
-![encode/httpx & Trace-Guided Tuning](docs/assets/httpx_ab.svg)
-
-Full 3-arm per-run tables, 5-repository parity/fault-injection numbers, trace-driven optimization before/after results, and brownfield onboarding ROI are documented in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) (with reproducible scripts and raw telemetry under [`benchmarks/`](benchmarks/)).
+Methodology, fitted per-model throughput parameters, full 78-run standardized 3-arm tables, 5-repository parity numbers, and step-level trace analyses are documented in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) (with reproducible scripts and archived telemetry under [`benchmarks/`](benchmarks/)).
 
 ---
 

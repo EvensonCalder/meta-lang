@@ -11,14 +11,18 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "benchmarks"))
 import collect_telemetry  # noqa: E402
+import standardize_telemetry  # noqa: E402
 
 BRAIN_ROOT = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+ROLLOUT_LOCK = threading.Lock()
+GRADE_LOCK = threading.Lock()
 
 
 def ensure_baselines(
@@ -45,21 +49,34 @@ def ensure_baselines(
     shutil.copy2(melao_bin, melao_bin_dir / "melao")
     os.symlink(melao_bin_dir / "melao", melao_bin_dir / "mela")
 
-    for dst, dogfood, is_zero in [
-        (chi_mela, dogfood_root / "chi", False),
-        (ky_mela, dogfood_root / "ky", False),
-        (chi_melao, dogfood_root / "chi", True),
-        (ky_melao, dogfood_root / "ky", True),
+    for dst, repo_name, upstream, is_zero in [
+        (chi_mela, "chi", chi_up, False),
+        (ky_mela, "ky", ky_up, False),
+        (chi_melao, "chi", chi_up, True),
+        (ky_melao, "ky", ky_up, True),
     ]:
-        if not dogfood.is_dir():
-            continue
         if dst.exists():
             shutil.rmtree(dst)
-        shutil.copytree(
-            dogfood,
-            dst,
-            ignore=shutil.ignore_patterns("node_modules", ".git", "cache.json"),
-        )
+        dogfood = dogfood_root / repo_name
+        patch_file = ROOT / "benchmarks" / repo_name / "mela_baseline.patch"
+        if dogfood.is_dir():
+            shutil.copytree(
+                dogfood,
+                dst,
+                ignore=shutil.ignore_patterns("node_modules", ".git", "cache.json"),
+            )
+        elif patch_file.is_file():
+            shutil.copytree(
+                upstream,
+                dst,
+                ignore=shutil.ignore_patterns("node_modules", ".git", "cache.json"),
+            )
+            subprocess.run(["git", "init", "-q"], cwd=dst, check=True)
+            subprocess.run(["git", "apply", str(patch_file)], cwd=dst, check=True)
+            shutil.rmtree(dst / ".git", ignore_errors=True)
+        else:
+            raise SystemExit(f"Missing both {dogfood} and {patch_file}")
+
         cfg_file = dst / ".mela" / "config.toml"
         if is_zero and cfg_file.exists():
             cfg_txt = cfg_file.read_text()
@@ -149,7 +166,6 @@ def grade_workspace(
 
     # Post-hoc AST governance check on `mela` and `melao` workspaces (`UnreferencedCall` count)
     if condition in ("mela", "melao") and (ws / ".mela" / "config.toml").exists():
-        # Temporarily evaluate with `mela` in `auto` mode by passing `--format json` on a temp config if `zero`
         cfg_path = ws / ".mela" / "config.toml"
         orig_cfg = cfg_path.read_text()
         try:
@@ -176,14 +192,71 @@ def grade_workspace(
     return grade
 
 
+def _run_streaming_jsonl(
+    cmd: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    log_json: Path,
+    stderr_log: Path,
+    timeout_sec: int,
+) -> tuple[float, bool]:
+    """Stream stdout JSONL line-by-line while stamping each JSON object with monotonic `_ts`."""
+    t0 = time.perf_counter()
+    timed_out = False
+    with log_json.open("w") as out_f, stderr_log.open("w") as err_f:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=err_f,
+            text=True,
+            bufsize=1,
+        )
+
+        def _kill_on_timeout() -> None:
+            nonlocal timed_out
+            timed_out = True
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+        timer = threading.Timer(timeout_sec, _kill_on_timeout)
+        timer.daemon = True
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            for raw_ln in proc.stdout:
+                rel_ts = round(time.perf_counter() - t0, 4)
+                stripped = raw_ln.strip()
+                if stripped.startswith("{") and stripped.endswith("}"):
+                    try:
+                        obj = json.loads(stripped)
+                        obj["_ts"] = rel_ts
+                        out_f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+                        out_f.flush()
+                        continue
+                    except json.JSONDecodeError:
+                        pass
+                out_f.write(raw_ln)
+                out_f.flush()
+            proc.wait()
+        finally:
+            timer.cancel()
+
+    wall = round(time.perf_counter() - t0, 2)
+    return wall, timed_out
+
+
 def run_single(
     spec: dict,
     bench_root: Path,
     mela_bin: Path,
     melao_bin: Path,
     melao_bin_dir: Path,
-    timeout_sec: int = 600,
-) -> dict:
+    timeout_sec: int = 900,
+) -> tuple[dict, list[dict], list[dict]]:
     run_id = spec["run"]
     harness = spec["harness"]
     model = spec["model"]
@@ -194,6 +267,7 @@ def run_single(
     ws = prepare_workspace(bench_root, run_id, task, condition)
     run_dir = ws.parent
     log_json = run_dir / f"{run_id}.jsonl"
+    rollout_json = run_dir / "rollout.jsonl"
     last_msg = run_dir / "last_message.txt"
     stderr_log = run_dir / "stderr.log"
     prompt = get_prompt(task, condition)
@@ -205,11 +279,11 @@ def run_single(
         env["PATH"] = f"{mela_bin.parent}:{env.get('PATH', '')}"
 
     if harness == "codex-exec":
+        # Omit `--ephemeral` so Codex writes per-turn `token_count` rollout JSONL, then move it into `run_dir`
         cmd = [
             "codex",
             "exec",
             "--json",
-            "--ephemeral",
             "--dangerously-bypass-approvals-and-sandbox",
             "-C",
             str(ws),
@@ -219,6 +293,9 @@ def run_single(
         if effort:
             cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
         cmd.extend(["-o", str(last_msg), prompt])
+        wall, timed_out = _run_streaming_jsonl(cmd, ws, env, log_json, stderr_log, timeout_sec)
+        with ROLLOUT_LOCK:
+            standardize_telemetry.find_and_archive_codex_rollout(log_json, rollout_json)
     elif harness == "agy":
         cmd = [
             "agy",
@@ -235,25 +312,24 @@ def run_single(
         ]
         if effort:
             cmd.extend(["--effort", effort])
+        t0 = time.perf_counter()
+        timed_out = False
+        try:
+            with log_json.open("w") as out_f, stderr_log.open("w") as err_f:
+                subprocess.run(
+                    cmd,
+                    cwd=ws,
+                    env=env,
+                    stdout=out_f,
+                    stderr=err_f,
+                    timeout=timeout_sec,
+                    check=False,
+                )
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        wall = round(time.perf_counter() - t0, 2)
     else:
         raise ValueError(f"Unknown harness: {harness}")
-
-    t0 = time.perf_counter()
-    timed_out = False
-    try:
-        with log_json.open("w") as out_f, stderr_log.open("w") as err_f:
-            subprocess.run(
-                cmd,
-                cwd=ws,
-                env=env,
-                stdout=out_f,
-                stderr=err_f,
-                timeout=timeout_sec,
-                check=False,
-            )
-    except subprocess.TimeoutExpired:
-        timed_out = True
-    wall = round(time.perf_counter() - t0, 2)
 
     metrics = collect_telemetry.extract_run_metrics(log_json, BRAIN_ROOT)
     if harness == "codex-exec" and log_json.exists():
@@ -286,7 +362,27 @@ def run_single(
     if timed_out:
         metrics["cli_status"] = "TIMEOUT"
 
-    grade = grade_workspace(ws, task, condition, bench_root, mela_bin, melao_bin)
+    if harness == "codex-exec":
+        std_det, trace_steps, turn_samples = standardize_telemetry.extract_codex_trace_details(
+            log_json,
+            rollout_json if rollout_json.exists() else None,
+            prompt,
+            int(metrics.get("input_tokens") or 0),
+            int(metrics.get("cache_read_tokens") or 0),
+            float(metrics["duration_seconds"]),
+        )
+    else:
+        std_det, trace_steps, turn_samples = standardize_telemetry.extract_agy_trace_details(
+            BRAIN_ROOT,
+            str(metrics.get("conversation_id") or ""),
+            int(metrics.get("input_tokens") or 0),
+            int(metrics.get("cache_read_tokens") or 0),
+            float(metrics["duration_seconds"]),
+        )
+    metrics.update(std_det)
+
+    with GRADE_LOCK:
+        grade = grade_workspace(ws, task, condition, bench_root, mela_bin, melao_bin)
     is_chi = task.startswith("c")
 
     row = {
@@ -307,14 +403,14 @@ def run_single(
         "grade": grade,
     }
     print(
-        f"[DONE] {run_id:36s} | pass={str(row['passed']):5s} | "
-        f"in={row.get('input_tokens', 0):7d} | out={row.get('output_tokens', 0):6d} | "
-        f"steps={row.get('steps', 0):3d} | reads={row.get('read_file_calls', 0):2d} | "
+        f"[DONE] {run_id:34s} | pass={str(row['passed']):5s} | "
+        f"turns={row.get('llm_turns', 0):2d} | fresh*={row.get('ideal_fresh_tokens', 0):6d} (api={row.get('input_tokens', 0):6d}) | "
+        f"out={row.get('output_tokens', 0):5d} | steps={row.get('steps', 0):2d} | reads={row.get('read_file_calls', 0):2d} | "
         f"mela={row.get('mela_calls', 0):2d} | unref={str(row.get('ast_unreferenced_calls')):4s} | "
-        f"t={row.get('duration_seconds', 0):.1f}s",
+        f"t={row.get('duration_seconds', 0):.1f}s (tool={row.get('tool_wall_seconds', 0):.1f}s)",
         flush=True,
     )
-    return row
+    return row, trace_steps, turn_samples
 
 
 MATRIX = [
@@ -360,7 +456,7 @@ MATRIX = [
         for t in ("c1", "c2", "k1", "k2")
         for cond in ("nomela", "melao", "mela")
     ],
-    # 4. GPT-6 Astra (frugal) — `c2` & `k1`
+    # 4. GPT-6 Astra — 3-arm (`nomela`, `melao`, `mela`) across all 4 tasks
     *[
         {
             "run": f"poly-{t}-astra-{cond}",
@@ -371,7 +467,7 @@ MATRIX = [
             "task": t,
             "condition": cond,
         }
-        for t in ("c2", "k1")
+        for t in ("c1", "c2", "k1", "k2")
         for cond in ("nomela", "melao", "mela")
     ],
     # 5. Gemini 4 Hydrogen — 3-arm (`nomela`, `melao`, `mela`) across all 4 tasks
@@ -388,7 +484,7 @@ MATRIX = [
         for t in ("c1", "c2", "k1", "k2")
         for cond in ("nomela", "melao", "mela")
     ],
-    # 6. Gemini 4 Argon — 3-arm (`nomela`, `melao`, `mela`) on `c1`, `c2`, `k1`, `k2`
+    # 6. Gemini 4 Argon — 3-arm (`nomela`, `melao`, `mela`) across all 4 tasks
     *[
         {
             "run": f"poly-{t}-argon-{cond}",
@@ -419,20 +515,83 @@ MATRIX = [
 ]
 
 
+def enrich_and_persist_all(
+    existing: dict[str, dict],
+    trace_map: dict[str, list[dict]],
+    turn_samples_map: dict[str, list[dict]],
+    bench_root: Path,
+    out_path: Path,
+) -> None:
+    """Ensure every row has trace-derived ideal token metrics + unified per-model standardized latency."""
+    for run_id, row in existing.items():
+        if row.get("harness") == "agy":
+            cid = str(row.get("conversation_id") or "")
+            if cid and ("ideal_fresh_tokens" not in row or run_id not in turn_samples_map):
+                det, t_steps, t_samps = standardize_telemetry.extract_agy_trace_details(
+                    BRAIN_ROOT,
+                    cid,
+                    int(row.get("input_tokens") or 0),
+                    int(row.get("cache_read_tokens") or 0),
+                    float(row.get("duration_seconds") or 0.0),
+                )
+                row.update(det)
+                if t_steps:
+                    trace_map[run_id] = t_steps
+                if t_samps:
+                    turn_samples_map[run_id] = t_samps
+        elif row.get("harness") == "codex-exec":
+            run_dir = bench_root / "runs" / run_id
+            log_json = run_dir / f"{run_id}.jsonl"
+            rollout_json = run_dir / "rollout.jsonl"
+            if log_json.exists() and ("ideal_fresh_tokens" not in row or run_id not in turn_samples_map):
+                prompt = get_prompt(row["task"], row["condition"])
+                det, t_steps, t_samps = standardize_telemetry.extract_codex_trace_details(
+                    log_json,
+                    rollout_json if rollout_json.exists() else None,
+                    prompt,
+                    int(row.get("input_tokens") or 0),
+                    int(row.get("cache_read_tokens") or 0),
+                    float(row.get("duration_seconds") or 0.0),
+                )
+                row.update(det)
+                if t_steps:
+                    trace_map[run_id] = t_steps
+                if t_samps:
+                    turn_samples_map[run_id] = t_samps
+
+    order_map = {s["run"]: idx for idx, s in enumerate(MATRIX)}
+    ordered = sorted(
+        existing.values(),
+        key=lambda r: (order_map.get(r["run"], 9999), r["run"]),
+    )
+    ordered, model_rates = standardize_telemetry.standardize_all_runs(ordered, turn_samples_map)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(ordered, indent=2) + "\n")
+
+    rates_path = out_path.parent / "polyglot_model_latency_models.json"
+    rates_path.write_text(json.dumps(model_rates, indent=2) + "\n")
+
+    traces_path = out_path.parent / "polyglot_trace_summaries.json"
+    ordered_traces = {r["run"]: trace_map[r["run"]] for r in ordered if r["run"] in trace_map}
+    traces_path.write_text(json.dumps(ordered_traces, indent=2) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--filter", default="", help="Regex filter on run id")
     parser.add_argument("--only-missing", action="store_true", help="Skip runs already present in --out")
     parser.add_argument("--regrade-existing", action="store_true", help="Re-grade existing workspaces under bench-root/runs")
-    parser.add_argument("--jobs", type=int, default=4, help="Parallel workers")
-    parser.add_argument("--timeout", type=int, default=600)
-    parser.add_argument("--bench-root", type=Path, default=Path("/tmp/mela-bench2"))
+    parser.add_argument("--restandardize-only", action="store_true", help="Recompute trace splits and latency models without running new agents")
+    parser.add_argument("--jobs", type=int, default=5, help="Parallel workers")
+    parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--bench-root", type=Path, default=Path("/tmp/mela-bench3"))
     parser.add_argument("--dogfood-root", type=Path, default=Path("/tmp/mela-dogfood"))
     parser.add_argument("--mela-bin", type=Path, default=ROOT / "target" / "release" / "mela")
     parser.add_argument(
         "--melao-bin",
         type=Path,
-        default=Path("/tmp/mela-bench2/target-melao-pure/release/melao"),
+        default=Path("/tmp/mela-bench3/target-melao-pure/release/melao"),
     )
     parser.add_argument("--skip-baseline-refresh", action="store_true")
     parser.add_argument(
@@ -444,31 +603,39 @@ def main() -> None:
 
     melao_bin = args.melao_bin if args.melao_bin.exists() else (ROOT / "target" / "release" / "melao")
     melao_bin_dir = args.bench_root / "melao-bin"
-    if not args.skip_baseline_refresh:
-        melao_bin_dir = ensure_baselines(args.bench_root, args.dogfood_root, args.mela_bin, melao_bin)
 
     existing: dict[str, dict] = {}
     if args.out.exists():
         for r in json.loads(args.out.read_text()):
             existing[r["run"]] = r
 
-    spec_by_id = {s["run"]: s for s in MATRIX}
+    trace_map: dict[str, list[dict]] = {}
+    traces_path = args.out.parent / "polyglot_trace_summaries.json"
+    if traces_path.exists():
+        trace_map.update(json.loads(traces_path.read_text()))
+    turn_samples_map: dict[str, list[dict]] = {}
+
+    if args.restandardize_only:
+        enrich_and_persist_all(existing, trace_map, turn_samples_map, args.bench_root, args.out)
+        print(f"Re-standardized {len(existing)} runs -> {args.out}")
+        return
+
+    if not args.skip_baseline_refresh:
+        melao_bin_dir = ensure_baselines(args.bench_root, args.dogfood_root, args.mela_bin, melao_bin)
+
     if args.regrade_existing:
         for run_id, row in list(existing.items()):
             ws = args.bench_root / "runs" / run_id / "ws"
             if not ws.is_dir():
                 continue
-            task = row["task"]
-            condition = row["condition"]
-            grade = grade_workspace(ws, task, condition, args.bench_root, args.mela_bin, melao_bin)
+            grade = grade_workspace(ws, row["task"], row["condition"], args.bench_root, args.mela_bin, melao_bin)
             row["passed"] = grade["passed"]
             row["mela_check_ok"] = grade.get("mela_check_ok")
             row["mela_strict_ok"] = grade.get("mela_strict_ok")
             row["ast_unreferenced_calls"] = grade.get("ast_unreferenced_calls")
             row["grade"] = grade
             existing[run_id] = row
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(list(existing.values()), indent=2) + "\n")
+        enrich_and_persist_all(existing, trace_map, turn_samples_map, args.bench_root, args.out)
         print(f"Re-graded {len(existing)} existing runs -> {args.out}")
         if not args.filter and not args.only_missing:
             return
@@ -495,16 +662,12 @@ def main() -> None:
             for spec in selected
         }
         for fut in concurrent.futures.as_completed(futs):
-            row = fut.result()
+            row, t_steps, t_samps = fut.result()
             existing[row["run"]] = row
+            trace_map[row["run"]] = t_steps
+            turn_samples_map[row["run"]] = t_samps
             # Persist incrementally after every finished run so progress is crash-safe
-            order_map = {s["run"]: idx for idx, s in enumerate(MATRIX)}
-            ordered = sorted(
-                existing.values(),
-                key=lambda r: (order_map.get(r["run"], 9999), r["run"]),
-            )
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps(ordered, indent=2) + "\n")
+            enrich_and_persist_all(existing, trace_map, turn_samples_map, args.bench_root, args.out)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,756 @@
+diff --git a/.mela/.gitignore b/.mela/.gitignore
+new file mode 100644
+index 0000000..ae9f986
+--- /dev/null
++++ b/.mela/.gitignore
+@@ -0,0 +1 @@
++cache.json
+diff --git a/.mela/bootstrap.md b/.mela/bootstrap.md
+new file mode 100644
+index 0000000..24111dc
+--- /dev/null
++++ b/.mela/bootstrap.md
+@@ -0,0 +1,34 @@
++# Meta-lang Bootstrap & Incremental Onboarding Guide (ky)
++
++Use this guide when introducing `mela` into an **existing (brownfield) repository** or expanding `mela` coverage incrementally—without needing to annotate every file at once.
++
++## Core Principle: Selective, Leaf-First Adoption
++
++**Do NOT blindly annotate every trivial helper, test, migration, or generated file.** Partial adoption is a first-class workflow in `mela`: unannotated legacy modules coexist cleanly alongside governed Scopes.
++
++## Step-by-Step Migration Workflow
++
++### Step 1: Initialize & Define Ignore Boundaries
++1. If `.mela/` is not initialized yet, initialize with ignore patterns in one command, e.g.:
++   `mela init --ignore tests/ --ignore docs/ --ignore vendor/`
++2. Run `mela status --untracked` to view scanned files and candidate public symbols across the repository.
++3. Refine `.melaignore` (gitignore syntax) if additional legacy/generated directories exist, or use `# @scope.ignore-file` / `# @scope.ignore` for single-file or single-function exemptions. Keep `[scope] require_fn_scope = "none"` during incremental adoption.
++
++### Step 2: Anchor High-Level Architecture First (Top-Down)
++1. Read the core entry points and domain modules to understand the *actual* architecture, invariants, and boundaries.
++2. Create or annotate a concise `DESIGN.md` (using `<!-- @scope.begin spec.<area> kind=spec --> ... <!-- @scope.end -->`) or module-level `@scope.file` headers capturing key architectural contracts and invariants.
++3. Run `mela hash --write` so high-level Spec hashes are generated immediately.
++
++### Step 3: Batch Annotations with Zero Hash Churn
++Because **adding a new `@ref` line changes a Scope's `ScopeHash`, whereas replacing `pending` with `sha256:...` on an existing `@ref` line NEVER changes the caller's `ScopeHash`**, follow either of these zero-churn patterns:
++1. **Single-Pass `pending` Batching (Fastest for Multi-File / Cyclic Code)**:
++   - Write all `@scope`, `@hash pending`, `@implements spec.<area> <spec_hash>`, `Intent`, and every cross-scope `@ref [default] <target> pending` line up front across your target files.
++   - Place `@scope` blocks **above** any existing JSDoc (`/** ... */`), `rustdoc` (`///`), or Go doc comments (leave a blank line before Go doc comments so `gofmt` never rewrites them; `mela` binds across blank lines and doc comments automatically).
++   - Run `mela hash --write` once: every Scope immediately gets its **final** `ScopeHash`, and `mela` prints every `pending` reference with its exact `line N:` and `target is now sha256:...` hash so you can fill them in one pass without re-hashing.
++2. **Leaf-First Order**:
++   - Alternatively, annotate leaf/utility Scopes (including all of *their* outgoing `@ref` lines) -> run `mela hash --write` -> annotate upper callers with those final hashes -> run `mela hash --write`.
++
++### Step 4: Verify & Handoff
++1. Run `mela check --strict` and resolve any missing/mismatched hashes (heuristic `UnreferencedCall` hints remain non-blocking warnings unless configured otherwise; add `@ref` for true cross-scope dependencies or `@ref.ignore <sym_or_scope> : <reason>` for intentional exemptions—if you add a `@ref` line, run `mela hash --write` once more and update any reported caller `@ref`).
++2. Run `mela context --depth 2` and `mela graph -i` to review the resulting architecture graph for clarity and accuracy.
++3. Once initial onboarding is complete, follow `.mela/prompt.md` (`mela prompt`) for ongoing development.
+diff --git a/.mela/config.toml b/.mela/config.toml
+new file mode 100644
+index 0000000..590de39
+--- /dev/null
++++ b/.mela/config.toml
+@@ -0,0 +1,115 @@
++# Meta-lang (.mela/config.toml)
++# Project configuration for code intent and dependency tracking
++
++[versions]
++annotation_spec = "0.1"
++data_spec = "0.1"
++cli = "0.1.2"
++
++[project]
++name = "ky"
++include = []
++exclude = [
++    ".git/**",
++    ".mela/**",
++    "target/**",
++    "node_modules/**",
++    "dist/**",
++    "build/**",
++    ".venv/**",
++    "__pycache__/**",
++]
++
++[language]
++mode = "auto"
++adapters = [
++    "rust",
++    "python",
++    "go",
++    "typescript",
++    "javascript",
++    "markdown",
++]
++
++[scope]
++require_fn_scope = "none"
++hierarchy_by_id = true
++nested_boundary = "exclusive"
++
++[annotation]
++tag_prefix = "@"
++allow_header_scope = true
++allow_default_ref = true
++
++[hash]
++algorithm = "sha256"
++hex_length = 16
++
++[validation]
++check_calls = true
++report_unresolved_calls = false
++check_external_deps = true
++require_implements_hash = false
++unreferenced_call_severity = "warning"
++external_dep_severity = "warning"
++ignore_calls = [
++    "new",
++    "default",
++    "clone",
++    "from",
++    "into",
++    "unwrap",
++    "expect",
++    "ok",
++    "err",
++    "some",
++    "len",
++    "is_empty",
++    "to_string",
++    "as_str",
++    "print",
++    "println",
++    "eprintln",
++    "format",
++    "vec",
++    "super",
++    "__init__",
++    "str",
++    "int",
++    "float",
++    "bool",
++    "list",
++    "dict",
++    "set",
++    "tuple",
++    "min",
++    "max",
++    "sum",
++    "sorted",
++    "enumerate",
++    "zip",
++    "range",
++    "isinstance",
++    "make",
++    "append",
++    "panic",
++]
++
++[intent]
++language = "en"
++require_non_empty = true
++required_sections = []
++max_lines = 0
++
++[graph]
++default_depth = 3
++detect_scc = true
++
++[prompt]
++file = ".mela/prompt.md"
++focus_areas = [
++    "Correctness invariants and edge-case assumptions",
++    "Architectural rationale and abstraction boundaries",
++    "Security, resource, and performance constraints",
++]
++extra_rules = []
+diff --git a/.mela/prompt.md b/.mela/prompt.md
+new file mode 100644
+index 0000000..251cb80
+--- /dev/null
++++ b/.mela/prompt.md
+@@ -0,0 +1,73 @@
++# Meta-lang AI Workflow & Annotation Specification (ky)
++
++This project uses `mela` to maintain structured design intent (`Intent`) and deterministic local dependency hashes (`Hash`). Follow this specification whenever reading, authoring, or modifying code.
++
++## 1. Division of Responsibilities
++
++1. **Scope**: Declare a `Scope` with meaningful `Intent` on key modules, types, functions, implementation regions, and high-level specs.
++   - Language adapters are enabled: prefer concise header `@scope <id>` directly above declarations (functions, structs, classes, modules), or `@scope.begin <id> ... @scope.end` for arbitrary code regions.
++   - **Scope Hashes are computed automatically via `mela hash --write`**. Never compute SHA-256 hashes manually.
++2. **Reference**: Declare `@ref` whenever calling or depending on another `Scope` or tracked external package (and `@implements` when realizing a higher-level spec/design scope).
++   - **Reference Hashes MUST be explicitly written and updated by you (the AI)**. `mela` never silently overwrites Reference Hashes.
++   - Before writing or updating a Reference Hash, confirm you understand the target's contract and any upstream changes. If the target is already in your context window, update the Reference directly without re-reading files.
++   - Partial adoption is supported: paths in `.melaignore` (or `[project] exclude`) and items marked `@scope.ignore` / `@scope.ignore-file` are intentionally untracked.
++
++## 2. Annotation Syntax
++
++### 2.1 Declaring a Scope
++```python
++# @scope auth.verify_token
++# @hash sha256:<generated>
++# @implements spec.auth sha256:<spec_hash>
++# @ref default pyjwt@2.9.0
++# Verify bearer token HMAC-SHA256 signature and `exp` claim; reject malformed or expired tokens.
++def verify_token(token: str, secret: str) -> str:
++    ...
++```
++- Explicit wrapped block (any language): `@scope.begin <id> [kind=<k>] ... @scope.end [<id>]`.
++- High-level Markdown specs (`DESIGN.md`, `SPEC.md`): wrap sections in `<!-- @scope.begin spec.auth kind=spec --> ... <!-- @scope.end -->`.
++- Place `@implements` on the top-level realizing class/module/entry function rather than repeating it on every child method inside the same class.
++- **Coexisting with JSDoc / Go doc / `rustdoc`**: When a declaration already has a doc comment (`/** ... */`, `///`, or Go `// Name ...`), place the `@scope` header block **above** the doc comment (separated by a blank line in Go so `gofmt` and doc tooling stay untouched; `mela` still binds across doc comments and blank lines to the declaration below).
++
++### 2.2 Declaring References & Hash-Cascade Invariance
++- **Key Hash Rule**: Adding or removing a `@ref` line (or editing its `: <reason>`) changes that Scope's `ScopeHash`, whereas **updating only the hash token on an existing `@ref` / `@implements` line (`pending` -> `sha256:...`, or `old` -> `new`) NEVER changes the caller's `ScopeHash`**. Always declare all known `@ref` lines up front (using `pending` if a target hash is not computed yet) before running `mela hash --write`.
++- You can place `@ref` either **grouped in the Scope header** (ideal when a function has several dependencies and you want an uncluttered body) or **at the call site**:
++- **Single-line with rationale**:
++  ```python
++  # @ref auth.verify_token sha256:<target_hash> : Authenticate caller before reading private profile
++  claims = verify_token(token)
++  ```
++- **Multi-line block or wrapped `@ref.begin ... @ref.end`**:
++  ```python
++  # @ref auth.verify_token sha256:<target_hash>
++  # Authenticate caller before reading private profile.
++  claims = verify_token(token)
++  ```
++- **`default` shorthand** (when call purpose is self-evident; hash is still mandatory):
++  ```python
++  # @ref default storage.load_profile sha256:<target_hash>
++  ```
++- **External dependency**: `# @ref default pyjwt@2.9.0`
++- **Suppressing intentional call hints**: `# @ref.ignore <symbol_or_scope> [: <reason>]` silences heuristic `UnreferencedCall` warnings without adding artificial edges to the architecture graph (`UnreferencedCall` stays a non-blocking warning by default even under `--strict`).
++
++## 3. Intent Quality Guidelines
++
++- Write all Intent comments in concise, clear **English**.
++- **High signal, zero filler**: Explain *what* responsibility the unit owns, *why* a design/abstraction/algorithm was chosen, and non-obvious invariants, edge cases, security properties, or performance trade-offs.
++- **Never restate syntax**: Do not repeat facts obvious from the function signature or code lines. Prefer `@ref default` when a call's purpose is obvious.
++### Project Focus Areas
++- Correctness invariants and edge-case assumptions
++- Architectural rationale and abstraction boundaries
++- Security, resource, and performance constraints
++
++## 4. Standard CLI Workflow
++
++1. **Explore Surgically (Save Tokens)**:
++   - Run `mela graph -i` (topology + `file:start-end` + 1-line Intent/reason), `mela context` (architecture overview), or `mela search "termA|termB"` (case-insensitive regex, `|` alternation, `camelCase`<->`snake_case` matching, and inner AST symbol spans inside `@scope.file` / class Scopes) BEFORE broad `grep` or full-file reads.
++   - `mela graph`, `mela context`, and `mela search` emit workspace `Root:` plus exact `file:start-end` spans: read only those targeted line ranges (`StartLine`..`EndLine`) instead of loading entire large files.
++   - Drill into callers/impact with `mela context <scope> --reverse` or `mela inspect <s1> [<s2>...]`.
++2. **Create Code**: Write implementation + Scope Intent + `@ref` -> run `mela hash --write` -> fill in any newly created target hashes -> run `mela check`.
++3. **Modify Existing Code (Zero-Waste Sync)**:
++   - Edit code, update Scope Intent if behavior or invariants changed, and include any newly added `@ref` lines up front (use `pending` if a new target hash does not exist yet).
++   - Run your language formatter / compiler / test suite FIRST (e.g., `gofmt`, `tsc`, `cargo check`, unit tests) so code edits and formatting are completely settled before syncing hashes.
++   - Run `mela hash --write` once: `mela` refreshes modified Scope hashes and prints both any scope-local issues (`EmptyScopeIntent`, `UnreferencedCall`) and affected caller `line N:` `@ref` snippets. If `mela hash --write` reports scope-local issues on a Scope, fix those first and re-run `mela hash --write` before finalizing caller `@ref` hashes; otherwise update each stale `@ref` hash directly in one pass and run `mela check` once at the end (avoid chaining `mela hash --write && mela check --strict` before updating stale `@ref`s).
+diff --git a/.melaignore b/.melaignore
+new file mode 100644
+index 0000000..a787bb9
+--- /dev/null
++++ b/.melaignore
+@@ -0,0 +1,4 @@
++# Paths ignored by Meta-lang (`mela`)
++test/**
++test-d/**
++media/**
+diff --git a/DESIGN.md b/DESIGN.md
+new file mode 100644
+index 0000000..2f43009
+--- /dev/null
++++ b/DESIGN.md
+@@ -0,0 +1,58 @@
++# Ky Design
++
++High-level architecture contracts for the Ky fetch wrapper. Only the core request pipeline (`source/core`, `source/utils`, `source/errors`, `source/index.ts`) is tracked; tests, type tests and media are ignored.
++
++<!-- @scope.begin spec.lifecycle kind=spec -->
++<!-- @hash sha256:9812a83c2dd347ff -->
++## Request lifecycle & hooks
++
++Every call goes `index.ts` (merge defaults, build `Ky`) -> `Ky.create` (`init` hooks, promise + body shortcuts) -> `Ky#run` (`beforeRequest` hooks, fetch with retry, `afterResponse` hooks, HTTP error check, download progress).
++
++- A hook that returns a `Response` short-circuits the fetch; `ky.stop`/`undefined` from a hook ends the flow without a response.
++- `afterResponse` hooks see the response after the size limit is applied and can force a retry with `ky.retry()`.
++- Errors are normalized into the `KyError` family (`HTTPError`, `TimeoutError`, `NetworkError`, `ResponseSizeError`, `ForceRetryError`); `SchemaValidationError` is deliberately outside it.
++<!-- @scope.end -->
++
++<!-- @scope.begin spec.retry kind=spec -->
++<!-- @hash sha256:414e290c90483872 -->
++## Retry policy & timing
++
++Retries are decided in one place (`Ky#calculateRetryDelay`) and re-enter the lifecycle via `Ky#retryFromError`.
++
++- Order of checks: limit, forced retry (skips method/`shouldRetry`), method allow-list, `shouldRetry` override, then per-error-type rules (timeout, HTTP status, network error). Unknown errors are never retried.
++- Delay: server timing (`Retry-After`, rate-limit reset headers) is capped by `maxRetryAfter` and is not jittered; otherwise exponential `delay` + `jitter`, capped by `backoffLimit`.
++- Malformed server timing falls back to the computed delay rather than disabling retries.
++<!-- @scope.end -->
++
++<!-- @scope.begin spec.timeouts kind=spec -->
++<!-- @hash sha256:a4d7adf6ed5435dd -->
++## Timeouts & abort signals
++
++Two budgets exist: per-attempt `timeout` and overall `totalTimeout` (deadline fixed when the `Ky` instance is built).
++
++- The effective wait is `min(timeout, remaining totalTimeout)`; `setTimeout` cannot wait forever, so "no limit" is `undefined`.
++- Ky owns a managed `AbortController`; a user signal is combined with it via `AbortSignal.any`. User aborts must surface the user's reason and are never retried.
++- Hooks, `shouldRetry`, retry delays and body reads race against the total budget so a stuck user callback cannot exceed it.
++<!-- @scope.end -->
++
++<!-- @scope.begin spec.bodysize kind=spec -->
++<!-- @hash sha256:9198d7343d0b2ab8 -->
++## Response body handling & size limits
++
++`maxResponseSize` is enforced both up-front (`Content-Length`) and while streaming, by wrapping the body so the error surfaces on read.
++
++- Wrapped responses must keep status, headers, URL and type of the original (`copyResponseMetadata`).
++- `HTTPError.data` is read with its own bounded timeout and a 10 MiB limit so error bodies cannot hang or exhaust memory.
++- Progress callbacks use the streaming API; request cloning for retries is skipped when retries are disabled to avoid `tee()` buffering.
++<!-- @scope.end -->
++
++<!-- @scope.begin spec.merge kind=spec -->
++<!-- @hash sha256:e9ee5fc1b71e0581 -->
++## Option merging
++
++Defaults (`ky.create`/`ky.extend`), per-call options and method shortcuts are merged by `validateAndMerge` / `deepMerge`.
++
++- `undefined` means absent and `null` is not an accepted option value; invalid values are reported with an error naming the option.
++- Plain objects and arrays merge recursively; `headers`, `searchParams` and `hooks` have dedicated merge rules; `replaceOption()` opts a value out of merging.
++- Merging never mutates inputs, so instances and `extend` callbacks cannot leak changes into their parents.
++<!-- @scope.end -->
+diff --git a/source/core/Ky.ts b/source/core/Ky.ts
+index 68e76a1..93168b6 100644
+--- a/source/core/Ky.ts
++++ b/source/core/Ky.ts
+@@ -346,6 +346,13 @@ const validateJsonWithSchema = async (jsonValue: unknown, schema: StandardSchema
+ };
+ 
+ export class Ky {
++	// @scope core.Ky.create
++	// @hash sha256:f0910a778fd48c13
++	// @implements spec.lifecycle sha256:9812a83c2dd347ff
++	// Public factory: runs `init` hooks on a copy of the options, builds the instance and returns the response promise with body shortcuts (`.json()`, `.text()`...) that set the `Accept` header and read the body under the timeout budget.
++	// @ref default core.Ky.run sha256:a7a81d50ad0d198a
++	// @ref default core.Ky.raceBodyRead sha256:b7a7219913e116f8
++	// @ref default errors.TimeoutError sha256:710adc4f19d2898a
+ 	static create(input: Input, options: Options): ResponsePromise {
+ 		const initHooks = options.hooks?.init ?? [];
+ 		const initHookOptions = initHooks.length > 0 ? cloneInitHookOptions(options) : options;
+@@ -587,6 +594,18 @@ export class Ky {
+ 		this.#deadline = typeof totalTimeout === 'number' ? getCurrentTime() + totalTimeout : Number.POSITIVE_INFINITY;
+ 	}
+ 
++	// @scope core.Ky.run
++	// @hash sha256:a7a81d50ad0d198a
++	// @implements spec.lifecycle sha256:9812a83c2dd347ff
++	// Main loop: before-request hooks, fetch with retry, after-response hooks, then the HTTP-error check. HTTP errors from a hook-supplied response are not retried; others re-enter via `retryFromError`. Returns `undefined` when a hook stopped the flow, and wraps the final response for download progress.
++	// @ref default core.Ky.runBeforeRequestHooks sha256:f8f19ad408e54d1a
++	// @ref default core.Ky.runAfterResponseHooks sha256:e7d95b72e78342ca
++	// @ref default core.Ky.retryFromError sha256:f611470328c3b593
++	// @ref default core.Ky.fetch sha256:6e2d7de543bd3fe4
++	// @ref default errors.HTTPError sha256:c3a0b4f76d1a9221
++	// @ref default utils.body.streamResponse sha256:3b9341b08b4b43ff
++	// @ref default errors.ForceRetryError sha256:878317080e079d68
++	// @ref default utils.normalize.normalizeRetryOptions sha256:e88cf48182c02d73
+ 	async #run(): Promise<Response | undefined> {
+ 		// Delay the fetch so that body method shortcuts can set the Accept header
+ 		await Promise.resolve();
+@@ -662,6 +681,10 @@ export class Ky {
+ 		return response;
+ 	}
+ 
++	// @scope core.Ky.calculateDelay
++	// @hash sha256:546db419746d06d1
++	// @implements spec.retry sha256:414e290c90483872
++	// Computes the exponential backoff for the next attempt: validates the user `retry.delay` result (a bad value would become `NaN` and silently collapse to 1ms), applies jitter, then caps by `backoffLimit`. The failing error is chained as `cause` on configuration mistakes.
+ 	#calculateDelay(retry: InternalOptions['retry'], error: unknown): number {
+ 		const retryDelay = retry.delay(this.#retryCount + 1);
+ 
+@@ -685,6 +708,16 @@ export class Ky {
+ 		return Math.min(retry.backoffLimit, jitteredDelay);
+ 	}
+ 
++	// @scope core.Ky.calculateRetryDelay
++	// @hash sha256:fb15353d8505cde0
++	// @implements spec.retry sha256:414e290c90483872
++	// Single decision point for whether and when to retry: enforces the limit, honours forced retries, method allow-list, `shouldRetry`, timeout/status/network rules, and server timing headers (capped by `maxRetryAfter`, never jittered). Rethrowing the original error means "do not retry".
++	// @ref default core.Ky.calculateDelay sha256:546db419746d06d1
++	// @ref default core.retry-timing.getRetryTimingHeader sha256:e12eeb4b8025f33e
++	// @ref default core.retry-timing.calculateRetryTimingDelay sha256:b6e2bce967d1820b
++	// @ref default errors.ForceRetryError sha256:878317080e079d68
++	// @ref default errors.TimeoutError sha256:710adc4f19d2898a
++	// @ref default utils.normalize.normalizeRetryOptions sha256:e88cf48182c02d73
+ 	async #calculateRetryDelay(error: unknown) {
+ 		const retry = normalizeRetryOptions(this.#options.retry);
+ 		if (this.#retryCount >= Math.min(retry.limit, this.#retryLimit)) {
+@@ -866,6 +899,11 @@ export class Ky {
+ 	}
+ 
+ 	// The smaller of `timeout` and the `totalTimeout` budget left, or `undefined` when neither applies, since `setTimeout()` cannot wait forever.
++	// @scope core.Ky.getEffectiveTimeout
++	// @hash sha256:f6d0ad25a681203e
++	// @implements spec.timeouts sha256:a4d7adf6ed5435dd
++	// The smaller of per-attempt `timeout` and remaining `totalTimeout`, or `undefined` for no limit. Throws `TimeoutError` when the total budget is already exhausted.
++	// @ref default errors.TimeoutError sha256:710adc4f19d2898a
+ 	#getEffectiveTimeout(): number | undefined {
+ 		const remainingTotal = this.#getRemainingTotalTimeout();
+ 		if (remainingTotal === 0) {
+@@ -878,6 +916,12 @@ export class Ky {
+ 
+ 	// Unlike error bodies (`#getResponseData`), a successful body read has no fallback value to return -
+ 	// the caller's `.json()`/`.text()`/etc. promise must settle, so a timeout here always rejects.
++	// @scope core.Ky.raceBodyRead
++	// @hash sha256:b7a7219913e116f8
++	// @implements spec.timeouts sha256:a4d7adf6ed5435dd
++	// Bounds a successful body read (`.json()`, `.text()`...) by the effective timeout. Unlike error-data reads there is no fallback value, so timeout always rejects; a user abort wins over bytes that arrived first, and raw stream failures become `NetworkError` so `beforeError` hooks run.
++	// @ref default core.Ky.getEffectiveTimeout sha256:f6d0ad25a681203e
++	// @ref default errors.TimeoutError sha256:710adc4f19d2898a
+ 	async #raceBodyRead(createBodyPromise: () => Promise<unknown>, response: Response): Promise<unknown> {
+ 		const failedRequest = this.#getResponseRequest(response);
+ 		let timeoutMilliseconds: number | undefined;
+@@ -1010,6 +1054,10 @@ export class Ky {
+ 		return parseJson ? parseJson(text, {request, response}) : JSON.parse(text);
+ 	}
+ 
++	// @scope core.Ky.createManagedSignal
++	// @hash sha256:1c551d3b39fb216d
++	// @implements spec.timeouts sha256:a4d7adf6ed5435dd
++	// Combines the user signal with Ky's own controller through `AbortSignal.any`, so either a user abort or a Ky timeout cancels the fetch.
+ 	#createManagedSignal(): AbortSignal {
+ 		return this.#userProvidedAbortSignal
+ 			? AbortSignal.any([this.#userProvidedAbortSignal, this.#abortController!.signal])
+@@ -1038,6 +1086,11 @@ export class Ky {
+ 		}
+ 	}
+ 
++	// @scope core.Ky.runBeforeRequestHooks
++	// @hash sha256:f8f19ad408e54d1a
++	// @implements spec.lifecycle sha256:9812a83c2dd347ff
++	// Runs `beforeRequest` hooks in order, each raced against `totalTimeout`. A returned `Request` replaces the pending request (with the managed signal reattached) and a returned `Response` short-circuits the fetch.
++	// @ref default errors.TimeoutError sha256:710adc4f19d2898a
+ 	async #runBeforeRequestHooks(): Promise<Response | undefined> {
+ 		for (const hook of this.#options.hooks.beforeRequest) {
+ 			// eslint-disable-next-line no-await-in-loop
+@@ -1062,6 +1115,13 @@ export class Ky {
+ 		return undefined;
+ 	}
+ 
++	// @scope core.Ky.runAfterResponseHooks
++	// @hash sha256:e7d95b72e78342ca
++	// @implements spec.lifecycle sha256:9812a83c2dd347ff
++	// Applies the size limit first, then runs `afterResponse` hooks on clones so each sees an unread body. A returned `ky.retry()` marker becomes a `ForceRetryError`; a returned `Response` replaces the current one.
++	// @ref default core.Ky.limitResponseSize sha256:fd64a96dae633105
++	// @ref default errors.ForceRetryError sha256:878317080e079d68
++	// @ref default errors.TimeoutError sha256:710adc4f19d2898a
+ 	async #runAfterResponseHooks(response: Response): Promise<Response> {
+ 		const responseRequest = this.#getResponseRequest(response);
+ 		response = this.#limitResponseSize(response);
+@@ -1122,6 +1182,14 @@ export class Ky {
+ 		}
+ 	}
+ 
++	// @scope core.Ky.retryFromError
++	// @hash sha256:f611470328c3b593
++	// @implements spec.retry sha256:414e290c90483872
++	// Waits out the computed delay and re-enters the fetch loop. Delay is clamped to `maxSafeTimeout`, only the user signal interrupts the wait (not Ky's own controller), and a delay that would consume the remaining `totalTimeout` times out without sending another request.
++	// @ref default core.Ky.calculateRetryDelay sha256:fb15353d8505cde0
++	// @ref default utils.delay sha256:480c1320243d3a43
++	// @ref default errors.TimeoutError sha256:710adc4f19d2898a
++	// @ref default core.Ky.createManagedSignal sha256:1c551d3b39fb216d
+ 	async #retryFromError(error: unknown): Promise<Response | void> {
+ 		this.#throwIfAbortedByUser();
+ 
+@@ -1215,6 +1283,14 @@ export class Ky {
+ 		return this.#retry();
+ 	}
+ 
++	// @scope core.Ky.fetch
++	// @hash sha256:6e2d7de543bd3fe4
++	// @implements spec.timeouts sha256:a4d7adf6ed5435dd
++	// Performs one attempt: releases the previous attempt's unused upload, clones the request for a possible retry (skipped when retries are off to avoid `tee()` buffering), wraps upload progress, and applies the effective per-attempt timeout with the managed signal.
++	// @ref default utils.timeout sha256:e524f942989a5e67
++	// @ref default core.Ky.getEffectiveTimeout sha256:f6d0ad25a681203e
++	// @ref default utils.normalize.normalizeRetryOptions sha256:e88cf48182c02d73
++	// @ref default errors.TimeoutError sha256:710adc4f19d2898a
+ 	async #fetch(): Promise<Response> {
+ 		// A previous attempt can return without consuming its upload. Release that unused branch before replacing the request reference.
+ 		cancelBody(this.#originalRequest, this.request);
+@@ -1361,6 +1437,11 @@ export class Ky {
+ 		return response;
+ 	}
+ 
++	// @scope core.Ky.limitResponseSize
++	// @hash sha256:fd64a96dae633105
++	// @implements spec.bodysize sha256:9198d7343d0b2ab8
++	// Applies `maxResponseSize` to a response while keeping its originating request association, so later errors report the request that produced the body.
++	// @ref default utils.body.limitResponseSize sha256:b8a25461bbde6f38
+ 	#limitResponseSize(response: Response): Response {
+ 		const request = this.#getResponseRequest(response);
+ 		return this.#setResponseRequest(limitResponseSize(response, request, this.#options.maxResponseSize), request);
+diff --git a/source/core/constants.ts b/source/core/constants.ts
+index 4d881f6..98c8b93 100644
+--- a/source/core/constants.ts
++++ b/source/core/constants.ts
+@@ -159,6 +159,10 @@ export type ForceRetryOptions = {
+ /**
+ Marker returned by `ky.retry()` to signal a forced retry from `afterResponse` hooks.
+ */
++// @scope core.constants.RetryMarker
++// @hash sha256:5ff35ec1c707cbe4
++// @implements spec.retry sha256:414e290c90483872
++// Branded value returned by `ky.retry()`; detected by a `isRetryMarker` property rather than only `instanceof` so duplicated Ky copies still honour it instead of silently dropping the retry.
+ export class RetryMarker {
+ 	// Branded so a marker created by a second copy of Ky, which happens with a duplicated dependency, is still recognised. A plain `instanceof` check fails across module instances, and the hook's intent would then vanish silently: no retry and no error.
+ 	get isRetryMarker(): true {
+diff --git a/source/core/retry-timing.ts b/source/core/retry-timing.ts
+index caf37dd..43bf810 100644
+--- a/source/core/retry-timing.ts
++++ b/source/core/retry-timing.ts
+@@ -22,6 +22,10 @@ type RetryTimingDateParts = {
+ 	seconds: string;
+ };
+ 
++// @scope core.retry-timing.getRetryTimingHeader
++// @hash sha256:e12eeb4b8025f33e
++// @implements spec.retry sha256:414e290c90483872
++// Picks the server-provided retry timing header in priority order: `Retry-After` is authoritative, then rate-limit reset variants. `allowTimestamp` records whether the header may legitimately hold an epoch (reset headers) rather than delay seconds.
+ export const getRetryTimingHeader = (headers: Headers): RetryTimingHeader | undefined => {
+ 	const retryAfter = headers.get('Retry-After');
+ 	if (retryAfter !== null) {
+@@ -148,6 +152,10 @@ const parseDate = (value: string): number | undefined => {
+ 	return undefined;
+ };
+ 
++// @scope core.retry-timing.calculateRetryTimingDelay
++// @hash sha256:b6e2bce967d1820b
++// @implements spec.retry sha256:414e290c90483872
++// Converts a timing header value to a non-negative millisecond delay: integer seconds, epoch seconds (only for reset headers, above a fixed threshold) or an HTTP-date. Returns `undefined` for anything else so callers fall back to normal backoff instead of disabling retries.
+ export const calculateRetryTimingDelay = ({value, allowTimestamp}: RetryTimingHeader): number | undefined => {
+ 	if (delayPattern.test(value)) {
+ 		let delay = Number(value) * 1000;
+diff --git a/source/errors/ForceRetryError.ts b/source/errors/ForceRetryError.ts
+index 1d766bc..8a69abc 100644
+--- a/source/errors/ForceRetryError.ts
++++ b/source/errors/ForceRetryError.ts
+@@ -8,6 +8,10 @@ Error used to signal a forced retry from `afterResponse` hooks.
+ 
+ This is thrown when `ky.retry()` is returned from an `afterResponse` hook. It is observable in `beforeRetry` and `beforeError` hooks via the `isForceRetryError()` type guard.
+ */
++// @scope errors.ForceRetryError
++// @hash sha256:878317080e079d68
++// @implements spec.retry sha256:414e290c90483872
++// Internal carrier for `ky.retry()` from `afterResponse` hooks. Bypasses method and `shouldRetry` checks but still honours the retry limit; `customDelay` overrides computed backoff. Non-Error causes are wrapped because JS callers can pass anything.
+ export class ForceRetryError extends KyError {
+ 	override name = 'ForceRetryError';
+ 	customDelay: number | undefined;
+diff --git a/source/errors/HTTPError.ts b/source/errors/HTTPError.ts
+index 0d12cae..586e0ea 100644
+--- a/source/errors/HTTPError.ts
++++ b/source/errors/HTTPError.ts
+@@ -12,6 +12,10 @@ The response body is automatically consumed when populating `error.data`, so `er
+ 
+ Be aware that some types of errors, such as network errors, inherently mean that a response was not received. In that case, the error will be an instance of `NetworkError` instead of `HTTPError` and will not contain a `response` property.
+ */
++// @scope errors.HTTPError
++// @hash sha256:c3a0b4f76d1a9221
++// @implements spec.lifecycle sha256:9812a83c2dd347ff
++// Non-2xx outcome when `throwHttpErrors` is on. `data` is filled by the caller before `beforeError` hooks run, and the response body is consumed in the process, so consumers must use `data` instead of re-reading the body.
+ export class HTTPError<T = unknown> extends KyError {
+ 	override name = 'HTTPError';
+ 	response: KyResponse<T>;
+diff --git a/source/errors/KyError.ts b/source/errors/KyError.ts
+index 511df9f..0742ed8 100644
+--- a/source/errors/KyError.ts
++++ b/source/errors/KyError.ts
+@@ -5,6 +5,10 @@ You can use `instanceof KyError` to check if an error originated from Ky, or use
+ 
+ Note: `SchemaValidationError` is intentionally not considered a Ky error. `KyError` covers failures in Ky's HTTP lifecycle (bad status, timeout, retry), while schema validation errors originate from the user-provided schema, not from Ky itself.
+ */
++// @scope errors.KyError
++// @hash sha256:3c379d15afc878a5
++// @implements spec.lifecycle sha256:9812a83c2dd347ff
++// Common base for failures of Ky's HTTP lifecycle so callers can branch with one check; `isKyError` getter keeps detection working across realms where `instanceof` fails. `SchemaValidationError` stays outside because it comes from the user's schema.
+ export class KyError extends Error {
+ 	override name = 'KyError';
+ 
+diff --git a/source/errors/ResponseSizeError.ts b/source/errors/ResponseSizeError.ts
+index dafcb51..5e8c54c 100644
+--- a/source/errors/ResponseSizeError.ts
++++ b/source/errors/ResponseSizeError.ts
+@@ -17,6 +17,10 @@ try {
+ }
+ ```
+ */
++// @scope errors.ResponseSizeError
++// @hash sha256:fa2d7631b2509f9a
++// @implements spec.bodysize sha256:9198d7343d0b2ab8
++// Signals that streaming or declared body size exceeded `maxResponseSize`. Thrown from the body stream, so it surfaces on read rather than at fetch time, and replaces `HTTPError` when the limit trips while populating `error.data`.
+ export class ResponseSizeError extends KyError {
+ 	override name = 'ResponseSizeError';
+ 	request: KyRequest;
+diff --git a/source/errors/TimeoutError.ts b/source/errors/TimeoutError.ts
+index f9b276c..688998c 100644
+--- a/source/errors/TimeoutError.ts
++++ b/source/errors/TimeoutError.ts
+@@ -4,6 +4,10 @@ import {KyError} from './KyError.js';
+ /**
+ Error thrown when the request times out. It has a `request` property with the `Request` object.
+ */
++// @scope errors.TimeoutError
++// @hash sha256:710adc4f19d2898a
++// @implements spec.timeouts sha256:a4d7adf6ed5435dd
++// Raised for both per-attempt `timeout` and `totalTimeout` expiry; carries the request so retry logic and `beforeError` hooks can tell which attempt timed out.
+ export class TimeoutError extends KyError {
+ 	override name = 'TimeoutError';
+ 	request: KyRequest;
+diff --git a/source/index.ts b/source/index.ts
+index 5507048..ee34957 100644
+--- a/source/index.ts
++++ b/source/index.ts
+@@ -14,6 +14,11 @@ import {cloneDeep, validateAndMerge} from './utils/merge.js';
+ import {type Mutable} from './utils/types.js';
+ 
+ // Errors while setting up the request, such as invalid options or a throwing `init` hook, reject the returned promise instead of throwing, the same way `fetch()` reports them, so callers only have one error channel to handle.
++// @scope index.createRequest
++// @hash sha256:12364faa6fcef25d
++// @implements spec.lifecycle sha256:9812a83c2dd347ff
++// Defers option merging into the same try block as `Ky.create` so a synchronous failure (bad options, throwing `init` hook) is returned as a rejected promise carrying the original value, with body shortcuts that reject the same way instead of raising unhandled rejections.
++// @ref default core.Ky.create sha256:f0910a778fd48c13
+ const createRequest = (input: Input, getOptions: () => Options): ResponsePromise => {
+ 	try {
+ 		return Ky.create(input, getOptions());
+@@ -30,6 +35,12 @@ const createRequest = (input: Input, getOptions: () => Options): ResponsePromise
+ 	}
+ };
+ 
++// @scope index.createInstance
++// @hash sha256:4871c59d6a4987e1
++// @implements spec.merge sha256:e9ee5fc1b71e0581
++// Builds a callable Ky instance whose defaults are re-merged with per-call options on every request (shortcuts add `method` last so it wins). `extend` hands callbacks a deep copy so they cannot mutate the parent defaults.
++// @ref default index.createRequest sha256:12364faa6fcef25d
++// @ref default utils.merge.validateAndMerge sha256:23cf59ce0dd6e8c0
+ const createInstance = (defaults?: Partial<Options>): KyInstance => {
+ 	// eslint-disable-next-line @typescript-eslint/promise-function-async
+ 	const ky: Partial<Mutable<KyInstance>> = (input: Input, options?: Options) => createRequest(input, () => validateAndMerge(defaults, options));
+diff --git a/source/utils/body.ts b/source/utils/body.ts
+index 4dc00d6..3a0e1f8 100644
+--- a/source/utils/body.ts
++++ b/source/utils/body.ts
+@@ -173,6 +173,11 @@ const wrappableBody = (response: Response): ReadableStream<Uint8Array> | undefin
+ 	return body;
+ };
+ 
++// @scope utils.body.limitResponseSize
++// @hash sha256:b8a25461bbde6f38
++// @implements spec.bodysize sha256:9198d7343d0b2ab8
++// @ref default errors.ResponseSizeError sha256:fa2d7631b2509f9a
++// Wraps the body in a counting transform that throws `ResponseSizeError` once `maxResponseSize` is exceeded. A no-op for unwrappable bodies (null status, used or locked) and an infinite limit. Preserves the original response metadata and any earlier size error.
+ export const limitResponseSize = (response: Response, request: Request, maxResponseSize: number): Response => {
+ 	const originalBody = wrappableBody(response);
+ 	if (!originalBody || maxResponseSize === Number.POSITIVE_INFINITY) {
+@@ -197,6 +202,10 @@ export const limitResponseSize = (response: Response, request: Request, maxRespo
+ 	return copyResponseMetadata(new Response(body, response), response, () => sizeError ?? getOriginalSizeError?.());
+ };
+ 
++// @scope utils.body.streamResponse
++// @hash sha256:3b9341b08b4b43ff
++// @implements spec.bodysize sha256:9198d7343d0b2ab8
++// Wraps the body for `onDownloadProgress`. Reports total as unknown (0) for content-coded responses because `content-length` counts encoded bytes while progress counts decoded ones.
+ export const streamResponse = (response: Response, onDownloadProgress: Options['onDownloadProgress']) => {
+ 	// A response with no wrappable body is not streamed, so it reports no progress. That covers a null body status, and a `HEAD` response in runtimes that give it no body.
+ 	const originalBody = wrappableBody(response);
+diff --git a/source/utils/delay.ts b/source/utils/delay.ts
+index 4127926..8278bd4 100644
+--- a/source/utils/delay.ts
++++ b/source/utils/delay.ts
+@@ -6,6 +6,10 @@ export type DelayOptions = {
+ 	signal?: InternalOptions['signal'];
+ };
+ 
++// @scope utils.delay
++// @hash sha256:480c1320243d3a43
++// @implements spec.timeouts sha256:a4d7adf6ed5435dd
++// Abortable sleep between retries. Rejects with the signal's own reason so a user abort during the wait is reported exactly as the user triggered it; the listener is removed on completion to avoid leaks.
+ export default async function delay(
+ 	ms: number,
+ 	{signal}: DelayOptions,
+diff --git a/source/utils/merge.ts b/source/utils/merge.ts
+index eea5417..80a6f74 100644
+--- a/source/utils/merge.ts
++++ b/source/utils/merge.ts
+@@ -50,6 +50,10 @@ const extended = base.extend({
+ // hooks.beforeRequest is now [onlyThis], not [addAuth, addTracking, onlyThis]
+ ```
+ */
++// @scope utils.merge.replaceOption
++// @hash sha256:985adc49ed6880a6
++// @implements spec.merge sha256:e9ee5fc1b71e0581
++// Marks a value so merging replaces the parent value instead of combining. The marker uses a globally registered symbol so duplicate Ky copies recognise each other, and `toJSON` unwraps it when serialised unmerged.
+ export const replaceOption = <T>(value: T): T => {
+ 	const markedValue: ReplaceMarked<T> = {
+ 		[replaceSymbol]: true,
+@@ -60,6 +64,11 @@ export const replaceOption = <T>(value: T): T => {
+ 	return markedValue as unknown as T;
+ };
+ 
++// @scope utils.merge.validateAndMerge
++// @hash sha256:23cf59ce0dd6e8c0
++// @implements spec.merge sha256:e9ee5fc1b71e0581
++// Entry point for combining defaults and per-call options: rejects non-object sources with a clear `TypeError` (`undefined` means absent) before delegating to the deep merge, so bad options fail early rather than being dropped.
++// @ref default utils.merge.deepMerge sha256:0e833274ae57703d
+ export const validateAndMerge = (...sources: Array<Partial<Options> | undefined>): Partial<Options> => {
+ 	for (const source of sources) {
+ 		if (source !== undefined && !isNonArrayObject(source)) {
+@@ -215,6 +224,10 @@ function newHookValue<K extends keyof Hooks>(original: Hooks, incoming: Hooks, p
+ 	return deepMerge<NormalizedHooks[K]>(original[property] ?? [], value ?? []);
+ }
+ 
++// @scope utils.merge.mergeHooks
++// @hash sha256:f39080941bedec53
++// @implements spec.merge sha256:e9ee5fc1b71e0581
++// Merges hook lists per hook type: arrays concatenate, an explicit `undefined` clears, `replaceOption` replaces. Non-function entries and `null` are rejected with a named error rather than ignored, so a hook can never silently not run.
+ export const mergeHooks = (original: Hooks = {}, incoming: Hooks = {}): NormalizedHooks => {
+ 	// `undefined` selects the default through the parameter default. `null` is not accepted, so it reaches this check and is reported like any other bad shape.
+ 	if (!isNonArrayObject(incoming)) {
+@@ -497,5 +510,9 @@ const deepMergeInternal = <T>(isRoot: boolean, ...sources: Array<Partial<T> | un
+ 	return returnValue;
+ };
+ 
++// @scope utils.merge.deepMerge
++// @hash sha256:0e833274ae57703d
++// @implements spec.merge sha256:e9ee5fc1b71e0581
++// Recursive non-mutating merge of plain objects and arrays used for all options, with special handling of headers, search params and replace markers.
+ export const deepMerge = <T>(...sources: Array<Partial<T> | undefined>): T =>
+ 	deepMergeInternal<T>(true, ...sources);
+diff --git a/source/utils/normalize.ts b/source/utils/normalize.ts
+index c229caa..19047f4 100644
+--- a/source/utils/normalize.ts
++++ b/source/utils/normalize.ts
+@@ -34,6 +34,10 @@ const defaultRetryOptions: InternalRetryOptions = {
+ 	retryOnTimeout: false,
+ };
+ 
++// @scope utils.normalize.normalizeRetryOptions
++// @hash sha256:e88cf48182c02d73
++// @implements spec.retry sha256:414e290c90483872
++// Turns `retry` (number or object) into a fully populated, validated config. `undefined` values fall back to defaults while invalid shapes throw named errors, so mistyped entries cannot silently disable retrying.
+ export const normalizeRetryOptions = (retry: number | RetryOptions = {}): InternalRetryOptions => {
+ 	if (typeof retry === 'number') {
+ 		retry = {limit: retry};
+diff --git a/source/utils/timeout.ts b/source/utils/timeout.ts
+index d74886b..908c67a 100644
+--- a/source/utils/timeout.ts
++++ b/source/utils/timeout.ts
+@@ -8,6 +8,11 @@ export type TimeoutOptions = {
+ };
+ 
+ // `Promise.race()` workaround (#91)
++// @scope utils.timeout
++// @hash sha256:e524f942989a5e67
++// @implements spec.timeouts sha256:a4d7adf6ed5435dd
++// @ref default errors.TimeoutError sha256:710adc4f19d2898a
++// Per-attempt timer around `fetch` that aborts the managed controller and rejects with `TimeoutError`. Responses arriving after the timeout won are cancelled so their bodies do not leak; the timer is always cleared so it cannot abort a later retry.
+ export default async function timeout(
+ 	request: Request,
+ 	init: RequestInit,

@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
-"""Render the generated Markdown tables in docs/BENCHMARKS.md from archived JSON telemetry (use --check to detect drift)."""
+"""Render the standardized Markdown tables in docs/BENCHMARKS.md from archived JSON telemetry (use --check to detect drift)."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "benchmarks" / "results" / "multimodel_httpx_results.json"
 SWE_RESULTS = ROOT / "benchmarks" / "results" / "swebench_pro_v2_results.json"
 POLY_RESULTS = ROOT / "benchmarks" / "results" / "polyglot_chi_ky_results.json"
-TRACE_BEFORE = ROOT / "benchmarks" / "results" / "polyglot_trace_opt_before.json"
+MODEL_RATES = ROOT / "benchmarks" / "results" / "polyglot_model_latency_models.json"
 GOV_RESULTS = ROOT / "benchmarks" / "results" / "governance_audit_results.json"
 DOC = ROOT / "docs" / "BENCHMARKS.md"
 
@@ -22,13 +20,6 @@ SWE_REPOS = [
     ("ansible", "`ansible` (Python, 35k files)"),
 ]
 
-MODEL_NAMES = {
-    "claude-opus-5-5-medium": "Claude Opus 5.5",
-    "claude-sonnet-5-5-medium": "Claude Sonnet 5.5",
-    "codex/gpt-6.1-sol": "GPT-6.1 Sol",
-    "codex/gpt-6-astra": "GPT-6 Astra",
-}
-TASK_ORDER = {"h1": 0, "h3": 1, "h4": 2}
 POLY_MODEL_ORDER = [
     "GPT-6 Luna (low)",
     "GPT-6 Luna (high)",
@@ -53,95 +44,127 @@ def fmt_delta(new: float | None, old: float | None, text: str) -> str:
     return f"**{cell}**" if pct < 0 else cell
 
 
-def verification(row: dict) -> str:
-    if row["task"] == "h1":
-        base = f"{row.get('score', '?')} rubric"
-    else:
-        summary = row.get("pytest_summary") or ""
-        m = re.match(r"(\d+) passed", summary)
-        n = m.group(1) if m else "?"
-        base = f"{n}/{n} tests"
-    if row.get("mela_strict_ok"):
-        base += " + `mela check --strict`"
-    return base if row.get("passed") else f"FAIL ({base})"
-
-
-def render_swe(model_key: str) -> str:
-    rows = {r["run"]: r for r in json.loads(SWE_RESULTS.read_text())}
+def render_model_rates() -> str:
+    rates = json.loads(MODEL_RATES.read_text())
     out = [
-        "| Repository | Arm | Official Tests | Fresh In | Out (Think) | Cache Read | `read_file` / `rg` | 1st Edit Step | Wall Time |",
-        "|---|---|---|---:|---:|---:|---:|---:|---:|",
+        "| Model Configuration | Harness | Runs (Turn Obs) | $\\alpha_m$ (`s / turn`) | $\\beta_{\\text{fresh},m}$ (`s / 1k`) | $\\beta_{\\text{cache},m}$ (`s / 1k`) | $\\gamma_{\\text{out},m}$ (`s / 1k`) |",
+        "|---|---|---:|---:|---:|---:|---:|",
     ]
-    for key, label in SWE_REPOS:
-        b = rows[f"swe-{key}-{model_key}-nomela"]
-        for arm in ("nomela", "mela"):
-            r = rows[f"swe-{key}-{model_key}-{arm}"]
-            g = r.get("grade") or {}
-            tests = f"{g.get('passed_required', '?')}/{g.get('required_count', '?')}"
-            if arm == "mela" and g.get("mela_check_ok"):
-                tests += " + `mela check`"
-            ref = b if arm == "mela" else None
-            d = (lambda k: ref[k]) if ref else (lambda k: None)
-            out.append(
-                "| "
-                + " | ".join(
-                    [
-                        label,
-                        "**mela**" if arm == "mela" else "baseline",
-                        tests if g.get("passed") else f"FAIL ({tests})",
-                        fmt_delta(r["input_tokens"], d("input_tokens"), f"{r['input_tokens']:,}"),
-                        fmt_delta(r["output_tokens"], d("output_tokens"), f"{r['output_tokens']:,}")
-                        + " ("
-                        + fmt_delta(r["thinking_tokens"], d("thinking_tokens"), f"{r['thinking_tokens']:,}")
-                        + ")",
-                        fmt_delta(r["cache_read_tokens"], d("cache_read_tokens"), f"{r['cache_read_tokens']:,}"),
-                        fmt_delta(r["read_file_calls"], d("read_file_calls"), str(r["read_file_calls"]))
-                        + " / "
-                        + fmt_delta(r["rg_calls"], d("rg_calls"), str(r["rg_calls"])),
-                        fmt_delta(r["first_edit_step"], d("first_edit_step"), f"step {r['first_edit_step']}"),
-                        fmt_delta(r["duration_seconds"], d("duration_seconds"), f"{r['duration_seconds']:,.1f}s"),
-                    ]
-                )
-                + " |"
-            )
-    return "\n".join(out)
-
-
-def render() -> str:
-    rows = [r for r in json.loads(RESULTS.read_text()) if r["task"] in TASK_ORDER]
-    by_key = {(r["model"], r["task"], r["condition"]): r for r in rows}
-    rows.sort(key=lambda r: (r["harness"] != "agy", TASK_ORDER[r["task"]], r["model"], r["condition"] != "nomela"))
-
-    out = [
-        "| Task | Model (Harness) | Arm | Verification | Fresh In | Out | Cache Read | Steps | 1st Edit | Reads / `rg` / `mela` | Wall Time |",
-        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
-    ]
-    for r in rows:
-        base = by_key.get((r["model"], r["task"], "nomela")) if r["condition"] == "mela" else None
-        g = (lambda k: base.get(k)) if base else (lambda k: None)
-        arm = "**mela**" if r["condition"] == "mela" else "baseline"
-        model = f"{MODEL_NAMES.get(r['model'], r['model'])} (`{r['harness'].replace('-', ' ')}`)"
-        steps_unit = " cmds" if r["harness"] == "codex-exec" else ""
-        dur = r.get("duration_seconds")
+    for m in POLY_MODEL_ORDER:
+        r = rates[m]
+        harness = "`codex exec`" if m.startswith("GPT-") else "`agy`"
         out.append(
             "| "
             + " | ".join(
                 [
-                    f"`{r['task'].upper()}`",
-                    model,
-                    arm,
-                    verification(r),
-                    fmt_delta(r["input_tokens"], g("input_tokens"), f"{r['input_tokens']:,}"),
-                    fmt_delta(r["output_tokens"], g("output_tokens"), f"{r['output_tokens']:,}"),
-                    fmt_delta(r["cache_read_tokens"], g("cache_read_tokens"), f"{r['cache_read_tokens']:,}"),
-                    fmt_delta(r["steps"], g("steps"), f"{r['steps']}{steps_unit}"),
-                    "—" if r.get("first_edit_step") is None else str(r["first_edit_step"]),
-                    f"{r['read_file_calls']} / {r['rg_calls']} / {r['mela_calls']}",
-                    "—" if not dur else fmt_delta(dur, g("duration_seconds"), f"{dur:.1f}s"),
+                    m,
+                    harness,
+                    f"{r['sample_count']} ({r['turn_sample_count']})",
+                    f"{r['alpha_turn']:.2f}s",
+                    f"{r['beta_fresh_1k']:.4f}s",
+                    f"{r['beta_cache_1k']:.5f}s",
+                    f"{r['gamma_out_1k']:.2f}s",
                 ]
             )
             + " |"
         )
+    return "\n".join(out)
+
+
+def render_swe_standardized() -> str:
+    rows = {r["run"]: r for r in json.loads(SWE_RESULTS.read_text())}
+    out = [
+        "| Model | Repository | Arm | Official Tests | Ideal Fresh | Ideal Cache | Out | LLM Turns | `read_file` / `rg` | 1st Edit | Std Time ($\\widehat{T}_{\\text{std}}$) |",
+        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for model_key, model_label in (("carb", "Gemini 4 Carbon"), ("hyd", "Gemini 4 Hydrogen")):
+        for key, label in SWE_REPOS:
+            b = rows[f"swe-{key}-{model_key}-nomela"]
+            for arm in ("nomela", "mela"):
+                r = rows[f"swe-{key}-{model_key}-{arm}"]
+                g = r.get("grade") or {}
+                tests = f"{g.get('passed_required', '?')}/{g.get('required_count', '?')}"
+                if arm == "mela" and g.get("mela_check_ok"):
+                    tests += " + `mela check`"
+                ref = b if arm == "mela" else None
+                d = (lambda k: ref[k]) if ref else (lambda k: None)
+                out.append(
+                    "| "
+                    + " | ".join(
+                        [
+                            model_label,
+                            label,
+                            "**mela**" if arm == "mela" else "baseline",
+                            tests if g.get("passed") else f"FAIL ({tests})",
+                            fmt_delta(r["ideal_fresh_tokens"], d("ideal_fresh_tokens"), f"{r['ideal_fresh_tokens']:,}"),
+                            fmt_delta(r["ideal_cache_tokens"], d("ideal_cache_tokens"), f"{r['ideal_cache_tokens']:,}"),
+                            fmt_delta(r["output_tokens"], d("output_tokens"), f"{r['output_tokens']:,}"),
+                            fmt_delta(r["llm_turns"], d("llm_turns"), str(r["llm_turns"])),
+                            fmt_delta(r["read_file_calls"], d("read_file_calls"), str(r["read_file_calls"]))
+                            + " / "
+                            + fmt_delta(r["rg_calls"], d("rg_calls"), str(r["rg_calls"])),
+                            fmt_delta(r["first_edit_step"], d("first_edit_step"), f"step {r['first_edit_step']}"),
+                            fmt_delta(r["std_duration_seconds"], d("std_duration_seconds"), f"{r['std_duration_seconds']:,.1f}s"),
+                        ]
+                    )
+                    + " |"
+                )
+    return "\n".join(out)
+
+
+def render_polyglot_summary() -> str:
+    rows = json.loads(POLY_RESULTS.read_text())
+    by_key = {(r["model_label"], r["task"], r["condition"]): r for r in rows}
+    out = [
+        "| Model (Tasks) | Arm | Pass | Strict / `0`-Unref | Ideal Fresh | Tool Read Tok | Ideal Cache | Out | Reads / `rg` | Std Time ($\\widehat{T}_{\\text{std}}$) |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for m in POLY_MODEL_ORDER:
+        tasks = [t for t in ("c1", "c2", "k1", "k2") if (m, t, "nomela") in by_key]
+        base_rs = [by_key[(m, t, "nomela")] for t in tasks]
+        b_tot = {
+            "fresh": sum(r["ideal_fresh_tokens"] for r in base_rs),
+            "tool_tok": sum(r["tool_output_tokens"] for r in base_rs),
+            "cache": sum(r["ideal_cache_tokens"] for r in base_rs),
+            "out": sum(r["output_tokens"] for r in base_rs),
+            "std_t": sum(r["std_duration_seconds"] for r in base_rs),
+        }
+        for cond in ("nomela", "melao", "mela"):
+            rs = [by_key[(m, t, cond)] for t in tasks]
+            n = len(rs)
+            p_cnt = sum(1 for r in rs if r["passed"])
+            s_cnt = sum(1 for r in rs if r.get("mela_strict_ok"))
+            u_cnt = sum(1 for r in rs if r.get("ast_unreferenced_calls") == 0)
+            fresh = sum(r["ideal_fresh_tokens"] for r in rs)
+            tool_tok = sum(r["tool_output_tokens"] for r in rs)
+            cache = sum(r["ideal_cache_tokens"] for r in rs)
+            out_tok = sum(r["output_tokens"] for r in rs)
+            reads = sum(r["read_file_calls"] for r in rs)
+            rgs = sum(r["rg_calls"] for r in rs)
+            std_t = sum(r["std_duration_seconds"] for r in rs)
+
+            arm = "baseline" if cond == "nomela" else (f"**{cond}**" if cond == "mela" else "`melao`")
+            ref = b_tot if cond != "nomela" else None
+            d = (lambda k: ref[k]) if ref else (lambda k: None)
+            gov_col = "—" if cond == "nomela" else f"{s_cnt}/{n} · {u_cnt}/{n}"
+            out.append(
+                "| "
+                + " | ".join(
+                    [
+                        f"{m} (`{n}`)",
+                        arm,
+                        f"{p_cnt}/{n}",
+                        gov_col,
+                        fmt_delta(fresh, d("fresh"), f"{fresh:,}"),
+                        fmt_delta(tool_tok, d("tool_tok"), f"{tool_tok:,}"),
+                        fmt_delta(cache, d("cache"), f"{cache:,}"),
+                        fmt_delta(out_tok, d("out"), f"{out_tok:,}"),
+                        f"{reads} / {rgs}",
+                        fmt_delta(std_t, d("std_t"), f"{std_t:,.1f}s"),
+                    ]
+                )
+                + " |"
+            )
     return "\n".join(out)
 
 
@@ -157,7 +180,7 @@ def render_polyglot_3arm() -> str:
         )
     )
     out = [
-        "| Model (Harness) | Task | Arm | Suite & Strict Gate | AST Unref | Fresh In | Out | Cache Read | Steps | 1st Edit | Reads / `rg` / `mela` | Wall Time |",
+        "| Model (Harness) | Task | Arm | Suite & Strict Gate | AST Unref | Ideal Fresh | Tool Read Tok | Ideal Cache | Out | Turns | Reads / `rg` / `mela` | Std Time ($\\widehat{T}_{\\text{std}}$) |",
         "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in rows:
@@ -168,13 +191,13 @@ def render_polyglot_3arm() -> str:
         harness_short = "codex" if r["harness"] == "codex-exec" else "agy"
         model_col = f"{r['model_label']} (`{harness_short}`)"
         task_label = f"`chi:{r['task'].upper()}`" if r["task"].startswith("c") else f"`ky:{r['task'].upper()}`"
-        gate = "PASS" if r.get("passed") else "FAIL"
+        gate = "PASS" if r.get("passed") else "**FAIL**"
         if cond in ("mela", "melao") and r.get("mela_strict_ok"):
             gate += f" + `{cond} --strict`"
         unref = "—" if cond == "nomela" else str(r.get("ast_unreferenced_calls", 0))
         if unref not in ("—", "0"):
             unref = f"**{unref}**"
-        dur = r.get("duration_seconds")
+        std_dur = r.get("std_duration_seconds")
         out.append(
             "| "
             + " | ".join(
@@ -184,65 +207,13 @@ def render_polyglot_3arm() -> str:
                     arm,
                     gate,
                     unref,
-                    fmt_delta(r["input_tokens"], g("input_tokens"), f"{r['input_tokens']:,}"),
+                    fmt_delta(r["ideal_fresh_tokens"], g("ideal_fresh_tokens"), f"{r['ideal_fresh_tokens']:,}"),
+                    fmt_delta(r["tool_output_tokens"], g("tool_output_tokens"), f"{r['tool_output_tokens']:,}"),
+                    fmt_delta(r["ideal_cache_tokens"], g("ideal_cache_tokens"), f"{r['ideal_cache_tokens']:,}"),
                     fmt_delta(r["output_tokens"], g("output_tokens"), f"{r['output_tokens']:,}"),
-                    fmt_delta(r["cache_read_tokens"], g("cache_read_tokens"), f"{r['cache_read_tokens']:,}"),
-                    fmt_delta(r["steps"], g("steps"), str(r["steps"])),
-                    "—" if r.get("first_edit_step") is None else str(r["first_edit_step"]),
+                    fmt_delta(r["llm_turns"], g("llm_turns"), str(r["llm_turns"])),
                     f"{r['read_file_calls']} / {r['rg_calls']} / {r['mela_calls']}",
-                    "—" if not dur else fmt_delta(dur, g("duration_seconds"), f"{dur:.1f}s"),
-                ]
-            )
-            + " |"
-        )
-    return "\n".join(out)
-
-
-def render_trace_opt() -> str:
-    before_rows = {r["run"]: r for r in json.loads(TRACE_BEFORE.read_text())}
-    after_rows = {r["run"]: r for r in json.loads(POLY_RESULTS.read_text())}
-    order = [
-        "poly-c2-luna-high-mela",
-        "poly-c1-luna-high-mela",
-        "poly-k2-luna-low-mela",
-        "poly-c1-luna-low-mela",
-    ]
-    out = [
-        "| Run (`mela` Arm) | Phase | Fresh In | Out | Cache Read | Steps | Reads / `rg` / `mela` | Wall Time |",
-        "|---|---|---:|---:|---:|---:|---:|---:|",
-    ]
-    for rid in order:
-        b = before_rows[rid]
-        a = after_rows[rid]
-        label = f"`{rid}`"
-        out.append(
-            "| "
-            + " | ".join(
-                [
-                    label,
-                    "Pre-Opt (Round 1)",
-                    f"{b['input_tokens']:,}",
-                    f"{b['output_tokens']:,}",
-                    f"{b['cache_read_tokens']:,}",
-                    str(b["steps"]),
-                    f"{b['read_file_calls']} / {b['rg_calls']} / {b['mela_calls']}",
-                    f"{b['duration_seconds']:.1f}s",
-                ]
-            )
-            + " |"
-        )
-        out.append(
-            "| "
-            + " | ".join(
-                [
-                    label,
-                    "**Post-Opt (Round 2)**",
-                    fmt_delta(a["input_tokens"], b["input_tokens"], f"{a['input_tokens']:,}"),
-                    fmt_delta(a["output_tokens"], b["output_tokens"], f"{a['output_tokens']:,}"),
-                    fmt_delta(a["cache_read_tokens"], b["cache_read_tokens"], f"{a['cache_read_tokens']:,}"),
-                    fmt_delta(a["steps"], b["steps"], str(a["steps"])),
-                    f"{a['read_file_calls']} / {a['rg_calls']} / {a['mela_calls']}",
-                    fmt_delta(a["duration_seconds"], b["duration_seconds"], f"{a['duration_seconds']:.1f}s"),
+                    "—" if not std_dur else fmt_delta(std_dur, g("std_duration_seconds"), f"{std_dur:.1f}s"),
                 ]
             )
             + " |"
@@ -287,11 +258,10 @@ def main() -> None:
     doc = DOC.read_text()
     updated = doc
     for name, table in (
-        ("multimodel-table", render()),
-        ("swe-carbon-table", render_swe("carb")),
-        ("swe-hydrogen-table", render_swe("hyd")),
+        ("model-rates-table", render_model_rates()),
+        ("swe-standardized-table", render_swe_standardized()),
+        ("polyglot-summary-table", render_polyglot_summary()),
         ("polyglot-3arm-table", render_polyglot_3arm()),
-        ("trace-opt-table", render_trace_opt()),
         ("governance-parity-table", render_governance()),
     ):
         begin, end = f"<!-- {name}:begin -->", f"<!-- {name}:end -->"
