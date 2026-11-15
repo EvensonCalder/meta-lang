@@ -1,5 +1,5 @@
 // @scope.file core.prompt
-// @hash sha256:000b53012e9bcc57
+// @hash sha256:fc9473ecc6bcf889
 // @implements spec.brownfield sha256:44849078acd64d96
 // Renders localized (`en`/`zh`) workflow prompts (`mela prompt` and `--bootstrap`).
 
@@ -153,6 +153,7 @@ def verify_token(token: str, secret: str) -> str:
   # {pfx}ref default storage.load_profile sha256:<target_hash>
   ```
 - **External dependency**: `# {pfx}ref default pyjwt@2.9.0`
+- **Suppressing intentional call hints**: `# {pfx}ref.ignore <symbol_or_scope> [: <reason>]` silences heuristic `UnreferencedCall` warnings without adding artificial edges to the architecture graph (`UnreferencedCall` stays a non-blocking warning by default even under `--strict`).
 
 ## 3. Intent Quality Guidelines
 
@@ -162,7 +163,7 @@ def verify_token(token: str, secret: str) -> str:
 ## 4. Standard CLI Workflow
 
 1. **Explore Surgically (Save Tokens)**:
-   - Run `{bin} graph -i` (topology + `file:start-end` + 1-line Intent/reason), `{bin} context` (architecture overview), or `{bin} search "termA|termB"` (case-insensitive regex & `|` alternation across Scopes and untracked AST symbols) BEFORE broad `grep` or full-file reads.
+   - Run `{bin} graph -i` (topology + `file:start-end` + 1-line Intent/reason), `{bin} context` (architecture overview), or `{bin} search "termA|termB"` (case-insensitive regex, `|` alternation, `camelCase`<->`snake_case` matching, and inner AST symbol spans inside `{pfx}scope.file` / class Scopes) BEFORE broad `grep` or full-file reads.
    - `{bin} graph`, `{bin} context`, and `{bin} search` emit workspace `Root:` plus exact `file:start-end` spans: read only those targeted line ranges (`StartLine`..`EndLine`) instead of loading entire large files.
    - Drill into callers/impact with `{bin} context <scope> --reverse` or `{bin} inspect <s1> [<s2>...]`.
 2. **Create Code**: Write implementation + Scope Intent + `{pfx}ref` -> run `{bin} hash --write` -> fill in any newly created target hashes -> run `{bin} check`.
@@ -222,7 +223,7 @@ Because **adding a new `{pfx}ref` line changes a Scope's `ScopeHash`, whereas re
    - Alternatively, annotate leaf/utility Scopes (including all of *their* outgoing `{pfx}ref` lines) -> run `{bin} hash --write` -> annotate upper callers with those final hashes -> run `{bin} hash --write`.
 
 ### Step 4: Verify & Handoff
-1. Run `{bin} check --strict` and resolve any missing/mismatched hashes or unreferenced cross-scope calls (if you add a missing `{pfx}ref` line to a Scope, run `{bin} hash --write` once more and update any reported caller `{pfx}ref`).
+1. Run `{bin} check --strict` and resolve any missing/mismatched hashes (heuristic `UnreferencedCall` hints remain non-blocking warnings unless configured otherwise; add `{pfx}ref` for true cross-scope dependencies or `{pfx}ref.ignore <sym_or_scope> : <reason>` for intentional exemptions—if you add a `{pfx}ref` line, run `{bin} hash --write` once more and update any reported caller `{pfx}ref`).
 2. Run `{bin} context --depth 2` and `{bin} graph -i` to review the resulting architecture graph for clarity and accuracy.
 3. Once initial onboarding is complete, follow `.mela/prompt.md` (`{bin} prompt`) for ongoing development.
 "#,
@@ -252,11 +253,11 @@ fn render_prompt_zh(cfg: &MelaConfig, bin_name: &str) -> String {
    - **Reference Hash 必须由 AI 显式填写与更新**（工具绝不静默覆盖）。
    - 支持单行说明 `{pfx}ref <target> <hash> : <调用理由>`、简写 `{pfx}ref default <target> <hash>`，且可将 `{pfx}ref` 集中写在函数 `{pfx}scope` 头部注释中以保持函数体整洁。
    - **关键防抖规则**：新增/删除 `{pfx}ref` 行（或修改 `: <理由>`）会改变本 Scope 的 `ScopeHash`，但**仅替换已有 `{pfx}ref` / `{pfx}implements` 行上的 Hash 值（如 `pending` -> `sha256:...`）绝不改变调用方自身的 `ScopeHash`**。若目标已有文档注释（JSDoc / `///` / Go doc），请将 `{pfx}scope` 块置于原文档注释**上方**（Go 中间空一行以兼容 `gofmt`）。
-   - `.melaignore` 中排除的路径及 `{pfx}scope.ignore` / `{pfx}scope.ignore-file` 标记的内容按预期跳过检查。
+   - `.melaignore` 中排除的路径、`{pfx}scope.ignore` / `{pfx}scope.ignore-file` 豁免项及 `{pfx}ref.ignore <符号或Scope> [: <理由>]` 细粒度忽略项按预期跳过（`UnreferencedCall` 默认保持非阻塞 Warning，避免误报污染架构图）。
 
 ## 2. 标准 CLI 工作流
 
-1. 理解架构与精确定位：`{bin} graph -i`（拓扑 + `file:start-end` + 意图摘要）、`{bin} context`、`{bin} search "foo|bar"`（支持正则与 `|` 或匹配）、`{bin} context <scope> --reverse`
+1. 理解架构与精确定位：`{bin} graph -i`（拓扑 + `file:start-end` + 意图摘要）、`{bin} context`、`{bin} search "foo|bar"`（支持正则、`camelCase`<->`snake_case` 自动互匹及文件级 Scope 内部符号精确行区间）、`{bin} context <scope> --reverse`
 2. 更新自身 Hash 并定位下游：`{bin} hash --write`（直接输出下游过期 `{pfx}ref` 所在 `line N:` 原文，审阅兼容性后可直接更新而无需重复读整文件）
 3. 规范校验：`{bin} check`
 "#,

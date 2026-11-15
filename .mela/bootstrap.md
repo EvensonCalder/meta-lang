@@ -29,6 +29,6 @@ Because **adding a new `@ref` line changes a Scope's `ScopeHash`, whereas replac
    - Alternatively, annotate leaf/utility Scopes (including all of *their* outgoing `@ref` lines) -> run `mela hash --write` -> annotate upper callers with those final hashes -> run `mela hash --write`.
 
 ### Step 4: Verify & Handoff
-1. Run `mela check --strict` and resolve any missing/mismatched hashes or unreferenced cross-scope calls (if you add a missing `@ref` line to a Scope, run `mela hash --write` once more and update any reported caller `@ref`).
+1. Run `mela check --strict` and resolve any missing/mismatched hashes (heuristic `UnreferencedCall` hints remain non-blocking warnings unless configured otherwise; add `@ref` for true cross-scope dependencies or `@ref.ignore <sym_or_scope> : <reason>` for intentional exemptions—if you add a `@ref` line, run `mela hash --write` once more and update any reported caller `@ref`).
 2. Run `mela context --depth 2` and `mela graph -i` to review the resulting architecture graph for clarity and accuracy.
 3. Once initial onboarding is complete, follow `.mela/prompt.md` (`mela prompt`) for ongoing development.

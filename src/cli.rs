@@ -5,9 +5,9 @@
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.index sha256:680793a673896c28
 // @ref default core.hash sha256:1debc72fe57cd100
-// @ref default core.validator sha256:463387a755c515e0
-// @ref default core.graph sha256:7e052bc07e29715d
-// @ref default core.prompt sha256:000b53012e9bcc57
+// @ref default core.validator sha256:fbbc36fa82da5f18
+// @ref default core.graph sha256:88a1f4cb45a31cba
+// @ref default core.prompt sha256:fc9473ecc6bcf889
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`).
 

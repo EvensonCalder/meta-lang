@@ -858,3 +858,113 @@ fn parallel_index_determinism_unannotated_fast_path_and_readonly_cache() {
     idx_fast.save_cache_if_initialized().unwrap();
     assert!(cache_file.exists());
 }
+
+#[test]
+fn rust_macro_calls_config_validation_and_graph_root_completeness() {
+    use meta_lang::graph::{NavDirection, build_context_view, build_graph_data};
+    use meta_lang::render::text::format_context;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("spec.md"),
+        "<!-- @scope.begin spec.top kind=spec -->\n<!-- @hash pending -->\nTop-level specification.\n<!-- @scope.end -->\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("auth.rs"),
+        r#"// @scope auth.verify
+// @hash pending
+// Verify token inside macro calls.
+pub fn verify(tok: &str) -> bool {
+    !tok.is_empty()
+}
+
+// @scope auth.fake_in_string
+// @hash pending
+// Must never be matched from inside a string literal.
+pub fn fake_in_string() -> bool {
+    true
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("caller.rs"),
+        r#"// @scope cyc.a
+// @hash pending
+// @implements cyc.b
+// Cycle member A that invokes auth::verify inside assert_eq!.
+pub fn run_a(tok: &str) {
+    println!("literal mentioning fake_in_string() must be ignored");
+    assert_eq!(auth::verify(tok), true);
+}
+
+// @scope cyc.b
+// @hash pending
+// @implements cyc.a
+// Cycle member B.
+pub fn run_b() {}
+"#,
+    )
+    .unwrap();
+
+    let cfg = MelaConfig::default();
+    write_all_scope_hashes(root, &cfg);
+
+    let idx = ProjectIndex::build_for_query(root, &[], &cfg, false).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+
+    // 1. Macro call `auth::verify(tok)` inside `assert_eq!` is detected; `fake_in_string()` in string is NOT!
+    let unref: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnreferencedCall)
+        .collect();
+    assert_eq!(unref.len(), 1, "{rep:?}");
+    assert!(unref[0].message.contains("auth.verify"), "{unref:?}");
+    assert!(
+        !rep.diagnostics
+            .iter()
+            .any(|d| d.message.contains("fake_in_string"))
+    );
+
+    // 2. `@implements` cycle component (`cyc.a` <-> `cyc.b`) remains visible alongside `spec.top`
+    let graph = build_graph_data(&idx, &cfg, None, 3, NavDirection::Down);
+    assert!(graph.nodes.iter().any(|n| n.id == "spec.top"));
+    assert!(
+        graph.nodes.iter().any(|n| n.id == "cyc.a") && graph.nodes.iter().any(|n| n.id == "cyc.b"),
+        "implements-cycle component must not disappear from root graph: {:?}",
+        graph.nodes
+    );
+
+    // 3. Invalid config algorithm & whitespace tag_prefix report InvalidConfig
+    let mut bad_cfg = MelaConfig::default();
+    bad_cfg.hash.algorithm = "blake3".to_string();
+    bad_cfg.annotation.tag_prefix = "@ bad".to_string();
+    let bad_rep = validate_project(&idx, &bad_cfg, true);
+    let invalid_cfg: Vec<_> = bad_rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::InvalidConfig)
+        .collect();
+    assert_eq!(invalid_cfg.len(), 2, "{bad_rep:?}");
+
+    // 4. `ContextLink.peer_location` includes target `file:start-end` in context view & text output
+    let h_verify = idx.scopes["auth.verify"].computed_hash.clone();
+    let caller_with_ref = fs::read_to_string(root.join("caller.rs")).unwrap().replace(
+        "// @scope cyc.a\n",
+        &format!("// @scope cyc.a\n// @ref default auth.verify {h_verify}\n"),
+    );
+    fs::write(root.join("caller.rs"), caller_with_ref).unwrap();
+    write_all_scope_hashes(root, &cfg);
+    let idx2 = ProjectIndex::build_for_query(root, &[], &cfg, false).unwrap();
+    let ctx = build_context_view(&idx2, &cfg, Some("cyc.a"), 1, false, Some(2000));
+    assert_eq!(
+        ctx.items[0].outgoing_calls[0].peer_location.as_deref(),
+        Some("auth.rs:1-6")
+    );
+    let rendered = format_context(&ctx, false);
+    assert!(rendered.contains("auth.verify @ auth.rs:1-6"), "{rendered}");
+}

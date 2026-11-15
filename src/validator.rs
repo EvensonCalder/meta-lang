@@ -1,10 +1,10 @@
 // @scope.file core.validator
-// @hash sha256:463387a755c515e0
+// @hash sha256:fbbc36fa82da5f18
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.index sha256:680793a673896c28
-// @ref default core.model sha256:16705db21c844f26
+// @ref default core.model sha256:2582de1523e27248
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -66,12 +66,45 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                 "data_spec `{}` in `{config_rel}` is not supported by this CLI (supports `{DATA_SPEC_VERSION}.x`)",
                 cfg.versions.data_spec
             ),
-            file: Some(config_rel),
+            file: Some(config_rel.clone()),
             line: Some(1),
             scope_id: None,
             hint: Some(format!(
                 "Upgrade `mela` or set `data_spec = \"{DATA_SPEC_VERSION}\"` in `.mela/config.toml`"
             )),
+        });
+    }
+    if !cfg.hash.algorithm.trim().eq_ignore_ascii_case("sha256") {
+        diags.push(Diagnostic {
+            severity: Severity::Error,
+            code: DiagnosticCode::InvalidConfig,
+            message: format!(
+                "unsupported `[hash] algorithm = \"{}\"` in `{config_rel}` (only `sha256` is supported)",
+                cfg.hash.algorithm
+            ),
+            file: Some(config_rel.clone()),
+            line: Some(1),
+            scope_id: None,
+            hint: Some("Set `algorithm = \"sha256\"` in `.mela/config.toml`".to_string()),
+        });
+    }
+    if cfg.annotation.tag_prefix.trim().is_empty()
+        || cfg.annotation.tag_prefix.chars().any(char::is_whitespace)
+    {
+        diags.push(Diagnostic {
+            severity: Severity::Error,
+            code: DiagnosticCode::InvalidConfig,
+            message: format!(
+                "invalid `[annotation] tag_prefix = {:?}` in `{config_rel}` (must be non-empty and contain no whitespace)",
+                cfg.annotation.tag_prefix
+            ),
+            file: Some(config_rel),
+            line: Some(1),
+            scope_id: None,
+            hint: Some(
+                "Set a non-empty whitespace-free prefix such as `tag_prefix = \"@\"` or `tag_prefix = \"@mela.\"`"
+                    .to_string(),
+            ),
         });
     }
 

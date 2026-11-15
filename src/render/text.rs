@@ -1,8 +1,8 @@
 // @scope.file render.text
-// @hash sha256:c9e12a3ef563948b
-// @ref default core.graph sha256:7e052bc07e29715d
-// @ref default core.model sha256:16705db21c844f26
-// @ref default core.validator sha256:463387a755c515e0
+// @hash sha256:b93b4ae7342b9c97
+// @ref default core.graph sha256:88a1f4cb45a31cba
+// @ref default core.model sha256:2582de1523e27248
+// @ref default core.validator sha256:fbbc36fa82da5f18
 // Terminal renderer for check diagnostics, compact context views, inspect, and trees.
 
 use std::collections::{BTreeSet, HashMap};
@@ -310,8 +310,12 @@ pub fn format_context_styled(view: &ContextView, markdown: bool, p: Painter) -> 
         if !view.reverse && !item.outgoing_calls.is_empty() {
             let mut simple_default_peers = Vec::new();
             for c in &item.outgoing_calls {
+                let peer_with_loc = match &c.peer_location {
+                    Some(loc) => format!("{} @ {}", c.peer, p.dim(loc)),
+                    None => c.peer.clone(),
+                };
                 if c.intent.is_empty() && !c.stale {
-                    simple_default_peers.push(c.peer.as_str());
+                    simple_default_peers.push(peer_with_loc);
                 } else {
                     let st = if c.stale {
                         format!(" {}", p.red("[STALE]"))
@@ -323,7 +327,7 @@ pub fn format_context_styled(view: &ContextView, markdown: bool, p: Painter) -> 
                     } else {
                         c.intent.replace('\n', " ")
                     };
-                    let _ = writeln!(out, "  -> {}{} ({})", c.peer, st, reason);
+                    let _ = writeln!(out, "  -> {peer_with_loc}{st} ({reason})");
                 }
             }
             if !simple_default_peers.is_empty() {

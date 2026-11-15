@@ -3,7 +3,7 @@
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.model sha256:16705db21c844f26
+// @ref default core.model sha256:2582de1523e27248
 // @ref default core.scanner sha256:139042c896377dc3
 // @ref default core.hash sha256:1debc72fe57cd100
 // @ref default core.external sha256:2facbccc57d510b9

@@ -1,5 +1,5 @@
 // @scope.file core.model
-// @hash sha256:16705db21c844f26
+// @hash sha256:2582de1523e27248
 // @implements spec.architecture sha256:3a03da38dcefa943
 // Shared domain types (`Scope`, `Reference`, `GraphEdge`, `Diagnostic`, `Span`).
 
@@ -197,6 +197,7 @@ pub enum DiagnosticCode {
     ExternalDepMismatch,
     ExternalDepUnverified,
     UnsupportedSpecVersion,
+    InvalidConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

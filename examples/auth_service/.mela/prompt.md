@@ -48,6 +48,7 @@ def verify_token(token: str, secret: str) -> str:
   # @ref default storage.load_profile sha256:<target_hash>
   ```
 - **External dependency**: `# @ref default pyjwt@2.9.0`
+- **Suppressing intentional call hints**: `# @ref.ignore <symbol_or_scope> [: <reason>]` silences heuristic `UnreferencedCall` warnings without adding artificial edges to the architecture graph (`UnreferencedCall` stays a non-blocking warning by default even under `--strict`).
 
 ## 3. Intent Quality Guidelines
 
@@ -62,7 +63,7 @@ def verify_token(token: str, secret: str) -> str:
 ## 4. Standard CLI Workflow
 
 1. **Explore Surgically (Save Tokens)**:
-   - Run `mela graph -i` (topology + `file:start-end` + 1-line Intent/reason), `mela context` (architecture overview), or `mela search "termA|termB"` (case-insensitive regex & `|` alternation across Scopes and untracked AST symbols) BEFORE broad `grep` or full-file reads.
+   - Run `mela graph -i` (topology + `file:start-end` + 1-line Intent/reason), `mela context` (architecture overview), or `mela search "termA|termB"` (case-insensitive regex, `|` alternation, `camelCase`<->`snake_case` matching, and inner AST symbol spans inside `@scope.file` / class Scopes) BEFORE broad `grep` or full-file reads.
    - `mela graph`, `mela context`, and `mela search` emit workspace `Root:` plus exact `file:start-end` spans: read only those targeted line ranges (`StartLine`..`EndLine`) instead of loading entire large files.
    - Drill into callers/impact with `mela context <scope> --reverse` or `mela inspect <s1> [<s2>...]`.
 2. **Create Code**: Write implementation + Scope Intent + `@ref` -> run `mela hash --write` -> fill in any newly created target hashes -> run `mela check`.

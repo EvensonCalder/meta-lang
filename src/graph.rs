@@ -1,9 +1,9 @@
 // @scope.file core.graph
-// @hash sha256:7e052bc07e29715d
+// @hash sha256:88a1f4cb45a31cba
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.index sha256:680793a673896c28
-// @ref default core.model sha256:16705db21c844f26
+// @ref default core.model sha256:2582de1523e27248
 // Tarjan SCC cycle detector, bidirectional navigator, and token-budgeted context builder.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -104,6 +104,8 @@ pub struct ContextItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextLink {
     pub peer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_location: Option<String>,
     pub version: Option<String>,
     pub stale: bool,
     pub intent: String,
@@ -244,6 +246,8 @@ pub fn build_inspect_view(index: &ProjectIndex, scope_id: &str) -> Option<Inspec
         .iter()
         .filter(|e| e.kind == RelationKind::Implements && e.to == scope_id)
         .map(|e| e.from.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
 
     let outgoing_dependencies: Vec<GraphEdge> = index
@@ -293,6 +297,7 @@ pub fn build_graph_data(
         }
     }
 
+    let top_roots: BTreeSet<String> = compute_top_roots(index).into_iter().collect();
     let roots = select_roots(index, focus);
     let visited_depths = bfs_reachable(index, &roots, max_depth, direction, focus.is_some());
 
@@ -314,11 +319,7 @@ pub fn build_graph_data(
                 .iter()
                 .filter(|e| e.to == *id && e.stale)
                 .count();
-            let is_root = s.parent.is_none()
-                && !index
-                    .edges
-                    .iter()
-                    .any(|e| e.kind == RelationKind::Implements && e.from == *id);
+            let is_root = top_roots.contains(&s.id);
 
             nodes.push(GraphNode {
                 id: s.id.clone(),
@@ -446,14 +447,25 @@ pub fn build_context_view(
             .iter()
             .filter(|e| e.kind == RelationKind::Implements && e.to == id)
             .map(|e| e.from.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
 
+        let mut seen_out = BTreeSet::new();
         let outgoing_calls: Vec<ContextLink> = index
             .edges
             .iter()
             .filter(|e| e.kind == RelationKind::Depends && e.from == id)
+            .filter(|e| {
+                !e.intent.is_empty()
+                    || seen_out.insert((e.to.clone(), e.stale, e.declared_version.clone()))
+            })
             .map(|e| ContextLink {
                 peer: e.to.clone(),
+                peer_location: index
+                    .scopes
+                    .get(&e.to)
+                    .map(|t| format!("{}:{}-{}", t.span.file, t.span.start_line, t.span.end_line)),
                 version: e.declared_version.clone(),
                 stale: e.stale,
                 intent: e.intent.clone(),
@@ -461,12 +473,21 @@ pub fn build_context_view(
             })
             .collect();
 
+        let mut seen_in = BTreeSet::new();
         let incoming_callers: Vec<ContextLink> = index
             .edges
             .iter()
             .filter(|e| e.kind == RelationKind::Depends && e.to == id)
+            .filter(|e| {
+                !e.intent.is_empty()
+                    || seen_in.insert((e.from.clone(), e.stale, e.declared_version.clone()))
+            })
             .map(|e| ContextLink {
                 peer: e.from.clone(),
+                peer_location: index
+                    .scopes
+                    .get(&e.from)
+                    .map(|f| format!("{}:{}-{}", f.span.file, f.span.start_line, f.span.end_line)),
                 version: e.declared_version.clone(),
                 stale: e.stale,
                 intent: e.intent.clone(),
@@ -554,23 +575,60 @@ fn select_roots(index: &ProjectIndex, focus: Option<&str>) -> Vec<String> {
         return Vec::new();
     }
 
-    // Top-level roots: scopes with no `parent` and not implementing a higher-level spec
+    compute_top_roots(index)
+}
+
+fn compute_top_roots(index: &ProjectIndex) -> Vec<String> {
+    if index.scopes.is_empty() {
+        return Vec::new();
+    }
+
+    // Top-level roots: scopes with no `parent` and not implementing an existing higher-level spec
     let mut top: Vec<String> = index
         .scopes
         .values()
         .filter(|s| {
             s.parent.is_none()
-                && !index
-                    .edges
-                    .iter()
-                    .any(|e| e.kind == RelationKind::Implements && e.from == s.id)
+                && !index.edges.iter().any(|e| {
+                    e.kind == RelationKind::Implements
+                        && e.from == s.id
+                        && e.to != s.id
+                        && index.scopes.contains_key(&e.to)
+                })
         })
         .map(|s| s.id.clone())
         .collect();
 
-    if top.is_empty() {
-        top = index.scopes.keys().cloned().collect();
+    // Ensure components trapped in an `@implements` cycle are still anchored by a deterministic root
+    let mut reachable = bfs_reachable(index, &top, usize::MAX, NavDirection::Down, true);
+    while reachable.len() < index.scopes.len() {
+        let next_root = index
+            .scopes
+            .values()
+            .find(|s| s.parent.is_none() && !reachable.contains_key(&s.id))
+            .or_else(|| {
+                index
+                    .scopes
+                    .values()
+                    .find(|s| !reachable.contains_key(&s.id))
+            });
+        let Some(seed) = next_root else {
+            break;
+        };
+        let seed_id = seed.id.clone();
+        let extra = bfs_reachable(
+            index,
+            std::slice::from_ref(&seed_id),
+            usize::MAX,
+            NavDirection::Down,
+            true,
+        );
+        for (k, v) in extra {
+            reachable.entry(k).or_insert(v);
+        }
+        top.push(seed_id);
     }
+
     top
 }
 

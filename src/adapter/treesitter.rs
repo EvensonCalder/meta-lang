@@ -1,7 +1,7 @@
 // @scope.file adapter.treesitter
-// @hash sha256:c80530eab9124493
+// @hash sha256:b85d11d38d291226
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default core.model sha256:16705db21c844f26
+// @ref default core.model sha256:2582de1523e27248
 // @ref default core.scanner sha256:139042c896377dc3
 // Tree-sitter AST adapter (`rust`/`py`/`go`/`ts`/`js`) for spans, calls, and literal masks.
 
@@ -293,6 +293,99 @@ fn extract_rust_node(
     {
         out.calls.push(call);
     }
+
+    if k == "macro_invocation" {
+        let mut mc = node.walk();
+        for ch in node.children(&mut mc) {
+            if ch.kind() == "token_tree" {
+                extract_rust_macro_token_tree_calls(ch, rel_path, src, &mut out.calls);
+            }
+        }
+    }
+}
+
+fn extract_rust_macro_token_tree_calls(
+    tt: Node<'_>,
+    rel_path: &str,
+    src: &[u8],
+    out: &mut Vec<DetectedCall>,
+) {
+    let mut cursor = tt.walk();
+    let children: Vec<Node<'_>> = tt.children(&mut cursor).collect();
+    for i in 0..children.len() {
+        let ch = children[i];
+        if ch.kind() == "token_tree" {
+            let opens_paren = node_text(ch, src).starts_with('(');
+            if opens_paren && i > 0 {
+                let prev = children[i - 1];
+                if matches!(prev.kind(), "identifier" | "metavariable") {
+                    let prev_prev_decl = i >= 2
+                        && matches!(
+                            node_text(children[i - 2], src),
+                            "fn" | "struct" | "enum" | "union" | "trait" | "type" | "!"
+                        );
+                    if !prev_prev_decl {
+                        let mut start_idx = i - 1;
+                        while start_idx > 0 {
+                            let tok = node_text(children[start_idx - 1], src);
+                            if matches!(children[start_idx - 1].kind(), "identifier")
+                                || matches!(
+                                    tok,
+                                    "." | ":" | "::" | "self" | "Self" | "crate" | "super"
+                                )
+                            {
+                                start_idx -= 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        let mut callee = String::new();
+                        for part in &children[start_idx..i] {
+                            callee.push_str(node_text(*part, src));
+                        }
+                        let trimmed = callee.trim_start_matches(['.', ':']);
+                        if !is_rust_macro_non_call_ident(trimmed)
+                            && let Some(call) = parse_call_target_str(
+                                trimmed,
+                                prev.end_position().row + 1,
+                                rel_path,
+                            )
+                        {
+                            out.push(call);
+                        }
+                    }
+                }
+            }
+            extract_rust_macro_token_tree_calls(ch, rel_path, src, out);
+        }
+    }
+}
+
+fn is_rust_macro_non_call_ident(s: &str) -> bool {
+    matches!(
+        s,
+        "if" | "while"
+            | "for"
+            | "match"
+            | "return"
+            | "let"
+            | "in"
+            | "where"
+            | "pub"
+            | "crate"
+            | "super"
+            | "self"
+            | "Self"
+            | "Some"
+            | "None"
+            | "Ok"
+            | "Err"
+            | "Box"
+            | "Arc"
+            | "Rc"
+            | "Vec"
+            | "String"
+    )
 }
 
 fn python_first_base(def: Node<'_>, src: &[u8]) -> Option<String> {
@@ -710,7 +803,11 @@ fn parse_call_target(func: Node<'_>, rel_path: &str, src: &[u8]) -> Option<Detec
     } else {
         raw_full.to_string()
     };
-    let dequalified = rewrite_qualified_self(&normalized);
+    parse_call_target_str(&normalized, func.end_position().row + 1, rel_path)
+}
+
+fn parse_call_target_str(normalized: &str, line: usize, rel_path: &str) -> Option<DetectedCall> {
+    let dequalified = rewrite_qualified_self(normalized);
     // Optional chaining `a?.b()` and TS non-null `a!.b()` address the same member
     let stripped_generics = strip_generic_args(&dequalified)
         .replace("?.", ".")
@@ -742,7 +839,7 @@ fn parse_call_target(func: Node<'_>, rel_path: &str, src: &[u8]) -> Option<Detec
         short_name,
         qualifier,
         file: rel_path.to_string(),
-        line: func.end_position().row + 1,
+        line,
         enclosing_scope: None,
     })
 }

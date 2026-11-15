@@ -1,10 +1,10 @@
 // @scope.file adapter.dispatch
 // @hash sha256:ca0f9ae1646f507a
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default adapter.treesitter sha256:c80530eab9124493
+// @ref default adapter.treesitter sha256:b85d11d38d291226
 // @ref default adapter.zero sha256:9da606db0724b706
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.model sha256:16705db21c844f26
+// @ref default core.model sha256:2582de1523e27248
 // Dispatches file analysis between Tree-sitter language adapters and `zero` mode.
 
 #[cfg(feature = "treesitter")]

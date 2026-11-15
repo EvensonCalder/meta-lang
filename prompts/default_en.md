@@ -44,11 +44,12 @@ def verify_token(token: str, secret: str) -> dict:
   # @ref default auth.verify_token sha256:<target_hash>
   ```
 - External package: `# @ref default pyjwt@2.9.0`
+- Fine-grained call-hint opt-out: `# @ref.ignore <symbol_or_scope> [: <reason>]` suppresses heuristic `UnreferencedCall` warnings without adding fake graph edges (`UnreferencedCall` defaults to a non-blocking warning even under `--strict`).
 
 ## 3. Standard CLI Workflow (Zero-Waste Discipline)
 
 1. **Locate & Understand in One Pass**:
-   - Batch multiple symbols/concepts in a single query: `mela search "symA|symB|symC"` (returns Scope `file:start-end`, Intent, matched body lines, caller/callee `file:line`, and absolute `Root:` path).
+   - Batch multiple symbols/concepts in a single query: `mela search "symA|symB|symC"` (matches `camelCase`<->`snake_case`, indexes inner AST symbol spans inside `@scope.file` / class Scopes, and returns Scope `file:start-end`, Intent, matched lines, caller/callee `file:line`, and absolute `Root:` path).
    - For high-level architecture or impact radius: `mela context` or `mela context <scope> --reverse`.
 2. **Edit Code & Annotations Together**:
    - Write new `@scope` headers (using `@hash pending`) and new `@ref` lines *during* your code edit, before running `mela hash --write` (adding a new `@ref` line alters the caller's ScopeHash, whereas updating an existing `@ref` hash in place does not).
