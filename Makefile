@@ -1,7 +1,7 @@
-.PHONY: check fmt clippy test mela-check build hooks atlas
+.PHONY: check fmt clippy test mela-check docs-check build hooks atlas
 
 # Run the full CI-equivalent verification gate locally
-check: fmt clippy test mela-check
+check: fmt clippy test mela-check docs-check
 
 fmt:
 	cargo fmt --all -- --check
@@ -17,6 +17,10 @@ mela-check:
 	cargo run --quiet --bin melao -- check --strict
 	cargo run --quiet --bin mela -- --root examples/auth_service check --strict
 	cargo run --quiet --bin melao -- --root examples/auth_service check --strict
+
+# Fail if generated benchmark tables in docs/BENCHMARKS.md drift from benchmarks/results/*.json
+docs-check:
+	python3 benchmarks/render_tables.py --check
 
 build:
 	cargo build --release

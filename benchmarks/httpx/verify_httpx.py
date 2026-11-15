@@ -396,7 +396,7 @@ def grade_code_task(tid: str, ws: Path, upstream_repo: Path, python_bin: str, me
 def main() -> None:
     parser = argparse.ArgumentParser(description="Verify an encode/httpx benchmark workspace or print prompts.")
     parser.add_argument("--print-prompt", choices=["h1", "h2", "h3", "h4"], help="Print task prompt and exit")
-    parser.add_argument("--mela", action="store_true", help="Include mela workflow guidance / run mela check")
+    parser.add_argument("--mela", action="store_true", help="Include mela workflow guidance (mela check also runs automatically when the workspace contains .mela/)")
     parser.add_argument("--task", choices=["h1", "h2", "h3", "h4"], help="Task ID to grade")
     parser.add_argument("--workspace", type=Path, help="Agent workspace directory")
     parser.add_argument("--upstream", type=Path, help="Clean encode/httpx checkout at PINNED_COMMIT")
@@ -434,7 +434,7 @@ def main() -> None:
             args.workspace,
             args.upstream,
             args.python,
-            args.mela_bin if args.mela else None,
+            args.mela_bin if (args.mela or (args.workspace / ".mela" / "config.toml").exists()) else None,
             resp,
             work_dir,
         )

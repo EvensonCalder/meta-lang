@@ -9,4 +9,5 @@ cargo run --quiet --bin mela -- check --strict
 cargo run --quiet --bin melao -- check --strict
 cargo run --quiet --bin mela -- --root examples/auth_service check --strict
 cargo run --quiet --bin melao -- --root examples/auth_service check --strict
+if command -v python3 >/dev/null 2>&1; then python3 benchmarks/render_tables.py --check; fi
 echo "[mela pre-push] all checks passed."

@@ -7,8 +7,11 @@ All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this f
 ### Fixed
 - **Prompt Self-Truncation (`src/prompt.rs`)**: `mela prompt > .mela/prompt.md` previously truncated the file before `mela` read it, printing (and committing) an empty prompt. Empty or whitespace-only prompt files now fall back to the built-in rendered prompt, and the restored `.mela/prompt.md` files are regenerated.
 
+- **Benchmark Data Integrity (`docs/BENCHMARKS.md`)**: Several hand-copied table cells had drifted from the archived JSON telemetry (e.g. `H4` Carbon wall time, SWE-bench `read_file`/`rg` counts, official test counts, onboarding Scope counts). All per-run tables are now generated from `benchmarks/results/*.json`, regressions are reported next to wins, and `mela_strict_ok` is recorded for every cross-model `mela` run.
+
 ### Added
 - **`mela prompt --write [--bootstrap]`**: Regenerates `.mela/prompt.md` (or `.mela/bootstrap.md`) from `.mela/config.toml` in place, replacing error-prone shell redirection.
+- **`benchmarks/render_tables.py [--check]`**: Generates benchmark tables from archived telemetry and detects documentation drift (`make docs-check`, pre-push hook). `verify_httpx.py` now runs `mela check` automatically whenever the graded workspace contains `.mela/`.
 
 ## [0.1.1] - 2026-11-15
 
