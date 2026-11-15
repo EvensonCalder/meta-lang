@@ -64,11 +64,14 @@ def verify_workspace(
     work_dir: Path,
 ) -> dict:
     mela_check_ok = None
+    mela_strict_ok = None
     mela_check_out = ""
     if mela_bin:
         cp = subprocess.run([mela_bin, "check"], cwd=workspace, capture_output=True, text=True)
         mela_check_ok = cp.returncode == 0
-        mela_check_out = (cp.stdout + cp.stderr).strip()
+        cp_strict = subprocess.run([mela_bin, "check", "--strict"], cwd=workspace, capture_output=True, text=True)
+        mela_strict_ok = cp_strict.returncode == 0
+        mela_check_out = (cp_strict.stdout + cp_strict.stderr).strip() or (cp.stdout + cp.stderr).strip()
 
     if work_dir.exists():
         shutil.rmtree(work_dir)
@@ -102,6 +105,7 @@ def verify_workspace(
             "passed": False,
             "error": f"git apply failed: {ap.stderr}",
             "mela_check_ok": mela_check_ok,
+            "mela_strict_ok": mela_strict_ok,
             "mela_check_out": mela_check_out,
         }
 
@@ -154,6 +158,7 @@ def verify_workspace(
         "passed_required": len(required & passed_set),
         "missing": missing,
         "mela_check_ok": mela_check_ok,
+        "mela_strict_ok": mela_strict_ok,
         "mela_check_out": mela_check_out,
     }
 
@@ -164,18 +169,19 @@ def main() -> None:
     parser.add_argument("--base-repo", type=Path, required=True, help="Clean base git repository")
     parser.add_argument("--workspace", type=Path, required=True, help="Modified agent workspace")
     parser.add_argument("--runner", choices=["go_run_script", "ansible_pytest"], default="go_run_script")
-    parser.add_argument("--mela", action="store_true", help="Also require `mela check` to pass")
+    parser.add_argument("--mela", action="store_true", help="Also require `mela check` to pass (auto-enabled when .mela/config.toml exists)")
     parser.add_argument("--mela-bin", default="mela", help="Path to mela binary")
     parser.add_argument("--pytest-bin", default="pytest", help="Path to pytest binary (for ansible_pytest)")
     args = parser.parse_args()
 
+    has_mela_cfg = (args.workspace / ".mela" / "config.toml").exists()
     work_dir = Path("/tmp/mela-verify-swe") / args.workspace.name
     result = verify_workspace(
         args.instance_dir,
         args.base_repo,
         args.workspace,
         args.runner,
-        args.mela_bin if args.mela else None,
+        args.mela_bin if (args.mela or has_mela_cfg) else None,
         args.pytest_bin,
         work_dir,
     )
