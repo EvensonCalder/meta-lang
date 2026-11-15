@@ -10,12 +10,12 @@ use serde::{Deserialize, Serialize};
 use crate::adapter;
 use crate::config::{CACHE_FILE, MELA_DIR, MelaConfig};
 use crate::external::ExternalDepsIndex;
-use crate::hash::compute_scope_hash;
+use crate::hash::compute_scope_hash_with_literals;
 use crate::model::{
     AstSymbol, DetectedCall, Diagnostic, DiagnosticCode, GraphEdge, Reference, RelationKind, Scope,
     Severity, hashes_match,
 };
-use crate::scanner::scan_file;
+use crate::scanner::scan_file_with_options;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectIndex {
@@ -23,6 +23,8 @@ pub struct ProjectIndex {
     pub scopes: BTreeMap<String, Scope>,
     pub references: Vec<Reference>,
     pub symbols: Vec<AstSymbol>,
+    pub ignored_symbol_lines: Vec<(String, usize)>,
+    pub ignored_files: Vec<String>,
     pub calls: Vec<DetectedCall>,
     pub edges: Vec<GraphEdge>,
     pub scan_diagnostics: Vec<Diagnostic>,
@@ -33,13 +35,21 @@ pub struct ProjectIndex {
 impl ProjectIndex {
     pub fn build(root: &Path, filter_paths: &[PathBuf], cfg: &MelaConfig) -> Result<Self> {
         let exclude_set = build_glob_set(&cfg.project.exclude)?;
+        let exclude_dir_set = build_dir_prune_glob_set(&cfg.project.exclude)?;
         let include_set = if cfg.project.include.is_empty() {
             None
         } else {
             Some(build_glob_set(&cfg.project.include)?)
         };
 
-        let files = collect_files(root, filter_paths, &exclude_set, include_set.as_ref());
+        let files = collect_files(
+            root,
+            filter_paths,
+            &exclude_set,
+            &exclude_dir_set,
+            include_set.as_ref(),
+            &cfg.project.include,
+        );
         let external_deps = ExternalDepsIndex::scan_root(root);
 
         let mut idx = ProjectIndex {
@@ -47,6 +57,8 @@ impl ProjectIndex {
             scopes: BTreeMap::new(),
             references: Vec::new(),
             symbols: Vec::new(),
+            ignored_symbol_lines: Vec::new(),
+            ignored_files: Vec::new(),
             calls: Vec::new(),
             edges: Vec::new(),
             scan_diagnostics: Vec::new(),
@@ -70,14 +82,33 @@ impl ProjectIndex {
             };
 
             let rel_path = to_rel_slash_path(root, &abs_path);
-            let mut scan = scan_file(&rel_path, &source);
+            let literal_ranges = adapter::compute_literal_ranges(&rel_path, &source, cfg);
+            let mut scan = scan_file_with_options(
+                &rel_path,
+                &source,
+                &literal_ranges,
+                &cfg.annotation.tag_prefix,
+            );
+            if scan.ignore_file {
+                idx.ignored_files.push(rel_path);
+                continue;
+            }
+            for ig_line in &scan.ignored_lines {
+                idx.ignored_symbol_lines.push((rel_path.clone(), *ig_line));
+            }
             let mut analysis =
                 adapter::analyze_and_bind_file(&rel_path, &source, &mut scan.scopes, cfg);
 
             // Compute deterministic ScopeHash for every scope in this file
             let file_scopes_snapshot = scan.scopes.clone();
             for s in &mut scan.scopes {
-                s.computed_hash = compute_scope_hash(&source, s, &file_scopes_snapshot, cfg);
+                s.computed_hash = compute_scope_hash_with_literals(
+                    &source,
+                    s,
+                    &file_scopes_snapshot,
+                    &literal_ranges,
+                    cfg,
+                );
             }
 
             // Re-bind Reference.source_scope & DetectedCall.enclosing_scope to innermost enclosing Scope
@@ -342,14 +373,59 @@ fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {
     Ok(builder.build()?)
 }
 
+fn build_dir_prune_glob_set(patterns: &[String]) -> Result<GlobSet> {
+    let mut builder = GlobSetBuilder::new();
+    for p in patterns {
+        if let Some(prefix) = p.strip_suffix("/**")
+            && !prefix.is_empty()
+        {
+            builder.add(Glob::new(prefix)?);
+            if !prefix.starts_with("**/") && !prefix.contains('/') {
+                builder.add(Glob::new(&format!("**/{prefix}"))?);
+            }
+        }
+    }
+    Ok(builder.build()?)
+}
+
+fn static_include_roots(root: &Path, include_patterns: &[String]) -> Option<Vec<PathBuf>> {
+    if include_patterns.is_empty() {
+        return None;
+    }
+    let mut roots = Vec::new();
+    for pat in include_patterns {
+        let trimmed = pat.trim_start_matches("./");
+        let mut segs = Vec::new();
+        for seg in trimmed.split('/') {
+            if seg.is_empty() || seg.contains(['*', '?', '[', '{', '!']) {
+                break;
+            }
+            segs.push(seg);
+        }
+        if segs.is_empty() {
+            return None;
+        }
+        let mut pb = root.to_path_buf();
+        for s in segs {
+            pb.push(s);
+        }
+        if pb.exists() {
+            roots.push(pb);
+        }
+    }
+    Some(roots)
+}
+
 fn collect_files(
     root: &Path,
     filter_paths: &[PathBuf],
     exclude: &GlobSet,
+    exclude_dirs: &GlobSet,
     include: Option<&GlobSet>,
+    include_patterns: &[String],
 ) -> Vec<PathBuf> {
     let targets: Vec<PathBuf> = if filter_paths.is_empty() {
-        vec![root.to_path_buf()]
+        static_include_roots(root, include_patterns).unwrap_or_else(|| vec![root.to_path_buf()])
     } else {
         filter_paths
             .iter()
@@ -366,18 +442,43 @@ fn collect_files(
     let mut out = Vec::new();
     for target in targets {
         if target.is_file() {
-            out.push(target);
+            let rel = to_rel_slash_path(root, &target);
+            if !exclude.is_match(&rel) && include.is_none_or(|inc| inc.is_match(&rel)) {
+                out.push(target);
+            }
             continue;
         }
+        if !target.exists() {
+            continue;
+        }
+        let root_buf = root.to_path_buf();
+        let dir_pruner = exclude_dirs.clone();
         let mut wb = WalkBuilder::new(&target);
-        wb.hidden(false).git_ignore(true).git_exclude(true);
+        wb.hidden(false)
+            .git_ignore(true)
+            .git_exclude(true)
+            .add_custom_ignore_filename(".melaignore")
+            .filter_entry(move |entry| {
+                let p = entry.path();
+                if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                    let rel = to_rel_slash_path(&root_buf, p);
+                    if rel == ".git" || rel == ".mela" || dir_pruner.is_match(&rel) {
+                        return false;
+                    }
+                }
+                true
+            });
         for entry in wb.build().flatten() {
             let p = entry.path();
             if !p.is_file() {
                 continue;
             }
             let rel = to_rel_slash_path(root, p);
-            if rel.starts_with(".git/") || rel.starts_with(".mela/") {
+            if rel.starts_with(".git/")
+                || rel.starts_with(".mela/")
+                || rel == ".melaignore"
+                || rel == ".gitignore"
+            {
                 continue;
             }
             if exclude.is_match(&rel) {

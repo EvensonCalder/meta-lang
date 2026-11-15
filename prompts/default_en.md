@@ -4,49 +4,53 @@ This repository uses `mela` to maintain structured design intent (`Intent`) and 
 
 ## 1. Division of Responsibilities
 
-1. **Scope**: Declare a `Scope` with meaningful `Intent` on modules, key types, functions, implementation regions, and high-level specs.
+1. **Scope**: Declare a `Scope` with meaningful `Intent` on key modules, types, functions, implementation regions, and high-level specs.
    - **Scope Hashes are computed automatically via `mela hash --write`**. Never compute SHA-256 hashes manually.
-2. **Reference**: Declare a `@ref` whenever calling or depending on another `Scope` or tracked external package (and `@implements` when realizing a higher-level spec/design scope).
-   - **Reference Hashes MUST be explicitly written and updated by the AI**. `mela` never auto-rewrites Reference Hashes.
+2. **Reference**: Declare `@ref` whenever calling or depending on another `Scope` or tracked external package (and `@implements` when realizing a higher-level spec/design scope).
+   - **Reference Hashes MUST be explicitly written and updated by the AI**. `mela` never silently overwrites Reference Hashes.
    - Reuse existing context whenever you already understand the target's behavior; do not re-read files unnecessarily.
+   - Partial adoption is supported via `.melaignore`, `[project] exclude`/`include`, `@scope.ignore-file`, and `@scope.ignore`.
 
 ## 2. Annotation Syntax
 
-### Scope
+### Scope (with optional grouped header `@ref`s)
 ```python
-# @scope.begin auth.verify_token kind=fn
+# @scope auth.verify_token
 # @hash sha256:<generated>
 # @implements spec.auth sha256:<spec_hash>
-# Purpose:
-#   Verify the bearer token submitted by a caller and extract validated claims.
-# Design:
-#   Centralizes signature and expiry checks so route handlers stay free of auth details.
-# Correctness:
-#   Validates HMAC-SHA256 signature and `exp` timestamp; rejects malformed or expired tokens.
-def verify_token(token: str) -> dict:
+# @ref default pyjwt@2.9.0
+# Verify bearer token HMAC-SHA256 signature and `exp` claim; reject malformed or expired tokens.
+def verify_token(token: str, secret: str) -> dict:
     ...
-# @scope.end auth.verify_token
 ```
+- Explicit wrapped block (any language): `@scope.begin <id> [kind=<k>] ... @scope.end [<id>]`.
+- High-level Markdown specs (`DESIGN.md`): `<!-- @scope.begin spec.auth kind=spec --> ... <!-- @scope.end -->`.
 
-### Reference
-- With rationale:
+### Reference (grouped in Scope header or at call site)
+- Single-line with rationale:
+  ```python
+  # @ref auth.verify_token sha256:<target_hash> : Authenticate caller before reading private profile
+  claims = verify_token(token, secret)
+  ```
+- Multi-line block or `@ref.begin ... @ref.end`:
   ```python
   # @ref auth.verify_token sha256:<target_hash>
-  # Authenticate caller identity before reading private profile data.
-  claims = verify_token(token)
+  # Authenticate caller before reading private profile.
+  claims = verify_token(token, secret)
   ```
-- `default` shorthand (when call purpose is self-evident):
+- `default` shorthand (when call purpose is self-evident; hash is still mandatory):
   ```python
   # @ref default auth.verify_token sha256:<target_hash>
-  claims = verify_token(token)
   ```
-- External package:
-  ```python
-  # @ref default pyjwt@2.9.0
-  ```
+- External package: `# @ref default pyjwt@2.9.0`
 
-## 3. Standard CLI Workflow
+## 3. Standard CLI Workflow (Zero-Waste Discipline)
 
-1. **Understand Architecture**: `mela context --depth 2`, `mela inspect <scope>`, `mela context <scope> --reverse`
-2. **Generate / Update Scope Hashes**: `mela hash --write`
-3. **Validate Everything**: `mela check` (or `mela check --format json`)
+1. **Locate & Understand in One Pass**:
+   - Batch multiple symbols/concepts in a single query: `mela search "symA|symB|symC"` (returns Scope `file:start-end`, Intent, matched body lines, caller/callee `file:line`, and absolute `Root:` path).
+   - For high-level architecture or impact radius: `mela context` or `mela context <scope> --reverse`.
+2. **Edit Code & Annotations Together**:
+   - Write new `@scope` headers (using `@hash pending`) and new `@ref` lines *during* your code edit, before running `mela hash --write` (adding a new `@ref` line alters the caller's ScopeHash, whereas updating an existing `@ref` hash in place does not).
+3. **Sync Hashes & Verify Once**:
+   - Run `mela hash --write` to update modified Scope hashes and inspect exact `line N:` snippets for any stale downstream `@ref`s.
+   - Verify semantic compatibility, update those `@ref` lines directly (without redundant file reads), run `mela check`, and then run your test suite.

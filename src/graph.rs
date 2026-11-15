@@ -54,6 +54,7 @@ pub struct GraphData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectView {
+    pub root: String,
     pub scope: Scope,
     pub hash_valid: bool,
     pub implemented_by: Vec<String>,
@@ -90,6 +91,7 @@ pub struct ContextLink {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextView {
+    pub root: String,
     pub project_name: String,
     pub focus: Option<String>,
     pub reverse: bool,
@@ -240,6 +242,7 @@ pub fn build_inspect_view(index: &ProjectIndex, scope_id: &str) -> Option<Inspec
         .collect();
 
     Some(InspectView {
+        root: index.root.display().to_string(),
         hash_valid: scope.hash_matches(),
         scope,
         implemented_by,
@@ -407,8 +410,8 @@ pub fn build_context_view(
             continue;
         };
 
-        let summarize_intent =
-            matches!(token_budget, Some(budget) if depth >= 2 && used_tokens * 2 > budget);
+        let summarize_intent = (focus.is_none() && depth >= 1)
+            || matches!(token_budget, Some(budget) if depth >= 2 && used_tokens * 2 > budget);
         let intent_text = if summarize_intent {
             summarize_first_paragraph(&scope.intent)
         } else {
@@ -480,6 +483,7 @@ pub fn build_context_view(
     }
 
     ContextView {
+        root: index.root.display().to_string(),
         project_name: cfg.project.name.clone(),
         focus: focus.map(str::to_string),
         reverse,
@@ -507,6 +511,22 @@ fn select_roots(index: &ProjectIndex, focus: Option<&str>) -> Vec<String> {
             .collect();
         if !prefixed.is_empty() {
             return prefixed;
+        }
+        // Suffix, file path, or case-insensitive substring fallback (e.g. `send_handling_redirects` or `_auth.py`)
+        let f_lower = f.to_ascii_lowercase();
+        let fuzzy: Vec<String> = index
+            .scopes
+            .values()
+            .filter(|s| {
+                let id_l = s.id.to_ascii_lowercase();
+                id_l.ends_with(&format!(".{f_lower}"))
+                    || s.span.file.to_ascii_lowercase().contains(&f_lower)
+                    || id_l.contains(&f_lower)
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        if !fuzzy.is_empty() {
+            return fuzzy;
         }
         return Vec::new();
     }

@@ -117,6 +117,7 @@ impl Default for ScopeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnnotationConfig {
+    pub tag_prefix: String,
     pub allow_header_scope: bool,
     pub allow_default_ref: bool,
 }
@@ -124,6 +125,7 @@ pub struct AnnotationConfig {
 impl Default for AnnotationConfig {
     fn default() -> Self {
         Self {
+            tag_prefix: "@".to_string(),
             allow_header_scope: true,
             allow_default_ref: true,
         }
@@ -160,6 +162,7 @@ pub struct ValidationConfig {
     pub check_calls: bool,
     pub report_unresolved_calls: bool,
     pub check_external_deps: bool,
+    pub require_implements_hash: bool,
     pub unreferenced_call_severity: RuleSeverity,
     pub external_dep_severity: RuleSeverity,
     pub ignore_calls: Vec<String>,
@@ -171,6 +174,7 @@ impl Default for ValidationConfig {
             check_calls: true,
             report_unresolved_calls: false,
             check_external_deps: true,
+            require_implements_hash: false,
             unreferenced_call_severity: RuleSeverity::Error,
             external_dep_severity: RuleSeverity::Warning,
             ignore_calls: vec![
@@ -195,6 +199,25 @@ impl Default for ValidationConfig {
                 "vec".to_string(),
                 "super".to_string(),
                 "__init__".to_string(),
+                "str".to_string(),
+                "int".to_string(),
+                "float".to_string(),
+                "bool".to_string(),
+                "list".to_string(),
+                "dict".to_string(),
+                "set".to_string(),
+                "tuple".to_string(),
+                "min".to_string(),
+                "max".to_string(),
+                "sum".to_string(),
+                "sorted".to_string(),
+                "enumerate".to_string(),
+                "zip".to_string(),
+                "range".to_string(),
+                "isinstance".to_string(),
+                "make".to_string(),
+                "append".to_string(),
+                "panic".to_string(),
             ],
         }
     }

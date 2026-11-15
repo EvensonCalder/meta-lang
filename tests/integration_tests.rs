@@ -370,3 +370,235 @@ fn example_auth_service_passes_validation() {
         "bundled examples/auth_service must pass mela check: {rep:?}"
     );
 }
+
+#[test]
+fn literal_masking_ignores_tags_inside_raw_strings_docstrings_and_fences() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("doc.md"),
+        r#"<!-- @scope.begin spec.demo kind=spec -->
+<!-- @hash pending -->
+<!-- Demo spec verifying fenced blocks are ignored. -->
+
+```python
+# @scope fake.in_fence
+# @ref missing.target sha256:0000000000000000
+```
+
+<!-- @scope.end spec.demo -->
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("lib.rs"),
+        r##"// @scope demo.template
+// @hash pending
+// Renders prompt template containing literal tag examples.
+pub fn template() -> &'static str {
+    r#"
+    // @scope fake.inside_raw_string
+    // @ref nonexistent.scope sha256:deadbeefdeadbeef
+    "#
+}
+"##,
+    )
+    .unwrap();
+
+    let cfg = MelaConfig::default();
+    write_all_scope_hashes(root, &cfg);
+
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert_eq!(idx.scopes.len(), 2);
+    assert!(!idx.scopes.contains_key("fake.in_fence"));
+    assert!(!idx.scopes.contains_key("fake.inside_raw_string"));
+    let rep = validate_project(&idx, &cfg, false);
+    assert!(rep.valid, "literal masking failed: {rep:?}");
+}
+
+#[test]
+fn grouped_header_refs_inline_reason_and_receiver_non_collision() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("store.py"),
+        r#"# @scope store.get
+# @hash pending
+# Fetch record from backing store by key.
+def get(key: str) -> dict:
+    return {"sub": key}
+"#,
+    )
+    .unwrap();
+
+    let cfg = MelaConfig::default();
+    write_all_scope_hashes(root, &cfg);
+    let idx0 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let store_hash = idx0.scopes["store.get"].computed_hash.clone();
+
+    // `claims.get("sub")` is a method call on local dict `claims`, NOT `store.get`!
+    // Meanwhile `store.get` is declared as a grouped header `@ref` with `: <reason>`.
+    fs::write(
+        root.join("service.py"),
+        format!(
+            r#"import store
+
+# @scope service.lookup
+# @hash pending
+# @ref store.get {store_hash} : Load raw record before extracting subject
+# Resolve subject identifier from backing store.
+def lookup(key: str) -> str:
+    claims = store.get(key)
+    return claims.get("sub", "")
+"#
+        ),
+    )
+    .unwrap();
+
+    write_all_scope_hashes(root, &cfg);
+    let idx1 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep1 = validate_project(&idx1, &cfg, false);
+    assert!(rep1.valid, "expected valid project: {rep1:?}");
+    let caller_hash_before = idx1.scopes["service.lookup"].computed_hash.clone();
+
+    // Updating only the reference hash token must NOT change `service.lookup`'s ScopeHash,
+    // whereas changing the `: <reason>` rationale MUST change `service.lookup`'s ScopeHash!
+    let fake_other_hash = "sha256:1111222233334444";
+    let updated_ver = fs::read_to_string(root.join("service.py"))
+        .unwrap()
+        .replace(&store_hash, fake_other_hash);
+    fs::write(root.join("service.py"), updated_ver).unwrap();
+    let idx2 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert_eq!(
+        idx2.scopes["service.lookup"].computed_hash, caller_hash_before,
+        "changing only @ref hash token should not alter caller ScopeHash"
+    );
+
+    let updated_reason = fs::read_to_string(root.join("service.py"))
+        .unwrap()
+        .replace("Load raw record", "Fetch user profile record");
+    fs::write(root.join("service.py"), updated_reason).unwrap();
+    let idx3 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert_ne!(
+        idx3.scopes["service.lookup"].computed_hash, caller_hash_before,
+        "changing inline @ref rationale must alter caller ScopeHash"
+    );
+}
+
+#[test]
+fn melaignore_scope_ignore_and_custom_tag_prefix_work() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(root.join(".melaignore"), "legacy/\n").unwrap();
+    fs::create_dir_all(root.join("legacy")).unwrap();
+    // Broken annotation inside ignored directory must be completely skipped
+    fs::write(
+        root.join("legacy/old.py"),
+        "# @mela.scope broken\n# @mela.ref missing sha256:0000\ndef old(): pass\n",
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("generated.py"),
+        "# @mela.scope.ignore-file\ndef auto_gen():\n    return 1\n",
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("core.py"),
+        r#"# @mela.scope core.compute
+# @mela.hash pending
+# Compute canonical score.
+def compute(x: int) -> int:
+    return x * 2
+
+# @mela.scope.ignore
+def trivial_debug_helper(x: int) -> int:
+    return x
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = MelaConfig::default();
+    cfg.annotation.tag_prefix = "@mela.".to_string();
+    cfg.scope.require_fn_scope = meta_lang::config::RequireFnScope::Public;
+
+    let idx0 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let scopes_vec: Vec<_> = idx0.scopes.values().collect();
+    let src = fs::read_to_string(root.join("core.py")).unwrap();
+    let (rewritten, n) = meta_lang::hash::rewrite_scope_hashes_in_source_with_prefix(
+        &src,
+        &scopes_vec,
+        &cfg.annotation.tag_prefix,
+    );
+    assert_eq!(n, 1);
+    fs::write(root.join("core.py"), rewritten).unwrap();
+
+    let idx1 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert_eq!(idx1.ignored_files, vec!["generated.py".to_string()]);
+    let rep = validate_project(&idx1, &cfg, false);
+    assert!(
+        rep.valid,
+        "expected valid custom-prefix & ignore project: {rep:?}"
+    );
+}
+
+#[test]
+fn stale_ref_snippets_zero_placeholder_and_include_pruning_work() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::create_dir_all(root.join("pkg")).unwrap();
+    fs::create_dir_all(root.join("untracked_huge")).unwrap();
+    fs::write(
+        root.join("untracked_huge/broken.py"),
+        "# @scope broken\n# @ref missing sha256:1234\ndef x(): pass\n",
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("pkg/lib.py"),
+        r#"# @scope pkg.callee
+# @hash sha256:0000000000000000
+# Compute normalized value.
+def callee(v: int) -> int:
+    return v + 1
+
+# @scope pkg.caller
+# @hash pending
+# @ref default pkg.callee sha256:deadbeefdeadbeef
+# Forward normalized value.
+def caller(v: int) -> int:
+    return callee(v)
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = MelaConfig::default();
+    cfg.project.include = vec!["pkg/**/*.py".to_string()];
+
+    // Before hash --write, `sha256:0000000000000000` is detected as ScopeHashMissing (placeholder)
+    let idx0 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert_eq!(idx0.scanned_files, 1);
+    let rep0 = validate_project(&idx0, &cfg, false);
+    assert!(
+        rep0.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ScopeHashMissing)
+    );
+
+    write_all_scope_hashes(root, &cfg);
+    let idx1 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep1 = validate_project(&idx1, &cfg, false);
+    assert!(!rep1.valid);
+    // Exact source-line snippet for the stale `@ref` at pkg/lib.py:9 is included in CheckReport!
+    let snip = rep1
+        .snippets
+        .get("pkg/lib.py:9")
+        .expect("expected snippet at pkg/lib.py:9");
+    assert!(snip.contains("@ref default pkg.callee sha256:deadbeefdeadbeef"));
+}

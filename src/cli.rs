@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -10,14 +11,19 @@ use serde::Serialize;
 
 use crate::config::{AdapterMode, CONFIG_FILE, MELA_DIR, MelaConfig, PROMPT_FILE};
 use crate::graph::{NavDirection, build_context_view, build_graph_data, build_inspect_view};
-use crate::hash::rewrite_scope_hashes_in_source;
+use crate::hash::rewrite_scope_hashes_in_source_with_prefix;
 use crate::index::ProjectIndex;
-use crate::model::{RelationKind, Scope};
-use crate::prompt::{load_or_render_prompt, render_prompt};
+use crate::model::{BoundaryStyle, RelationKind, Scope};
+use crate::prompt::{
+    BOOTSTRAP_FILE, load_or_render_prompt, render_bootstrap_prompt, render_prompt,
+};
 use crate::render::{
     html::format_html,
     mermaid::{format_dot, format_mermaid},
-    text::{format_check_report, format_context, format_graph_text, format_inspect},
+    text::{
+        Painter, format_check_report_styled, format_context_styled, format_graph_text_styled,
+        format_inspect_styled,
+    },
 };
 use crate::validator::validate_project;
 
@@ -35,13 +41,37 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub zero: bool,
 
+    /// Control ANSI color output (`auto`, `always`, `never`)
+    #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto)]
+    pub color: ColorChoice,
+
     #[command(subcommand)]
     pub command: Commands,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ColorChoice {
+    Auto,
+    Always,
+    Never,
+}
+
+impl ColorChoice {
+    pub fn painter(self) -> Painter {
+        let enabled = match self {
+            ColorChoice::Always => true,
+            ColorChoice::Never => false,
+            ColorChoice::Auto => {
+                std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none()
+            }
+        };
+        Painter::new(enabled)
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Initialize `.mela/` configuration and AI prompt template
+    /// Initialize `.mela/` configuration, AI collaboration prompt, and brownfield bootstrap guide
     Init {
         /// Project name
         #[arg(long)]
@@ -55,9 +85,36 @@ pub enum Commands {
         #[arg(long)]
         zero_mode: bool,
 
-        /// Overwrite existing `.mela/config.toml` and `.mela/prompt.md`
+        /// Optional glob(s) restricting which paths are scanned (saved in `.mela/config.toml`)
+        #[arg(long = "include")]
+        include: Vec<String>,
+
+        /// Optional extra glob(s) to exclude (saved in `.mela/config.toml`)
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+
+        /// Optional gitignore-style pattern(s) written to `.melaignore`
+        #[arg(long = "ignore")]
+        ignore: Vec<String>,
+
+        /// Overwrite existing `.mela/config.toml` and prompt files
         #[arg(long)]
         force: bool,
+    },
+
+    /// Show governance summary, hash sync health, and untracked symbols for incremental adoption
+    Status {
+        /// List untracked AST symbols (functions/types without a Scope) grouped by file
+        #[arg(short, long)]
+        untracked: bool,
+
+        /// Include private/internal untracked symbols when `--untracked` is passed
+        #[arg(long)]
+        all_symbols: bool,
+
+        /// Output format
+        #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
+        format: BasicFormat,
     },
 
     /// Validate code annotations, Scope hashes, Reference hashes, calls, and external dependencies
@@ -83,15 +140,36 @@ pub enum Commands {
         #[arg(short, long)]
         write: bool,
 
+        /// Show all already up-to-date Scopes even when no Scope IDs were explicitly requested
+        #[arg(short, long)]
+        all: bool,
+
         /// Output format
         #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
         format: BasicFormat,
     },
 
-    /// Inspect detailed metadata, Intent, hierarchy, and references of a Scope
+    /// Search Scopes by keyword across Scope IDs, file paths, symbol names, and Intent text
+    #[command(visible_alias = "find")]
+    Search {
+        /// Case-insensitive search term(s); supports `|` OR-alternation (e.g. `"foo|bar|baz"`)
+        #[arg(required = true, num_args = 1..)]
+        terms: Vec<String>,
+
+        /// Match Scopes containing ANY term instead of ALL terms
+        #[arg(long)]
+        any: bool,
+
+        /// Output format
+        #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
+        format: BasicFormat,
+    },
+
+    /// Inspect detailed metadata, Intent, hierarchy, and references of one or more Scopes
     Inspect {
-        /// Scope identity to inspect
-        scope: String,
+        /// Scope identity (or multiple Scope identities) to inspect
+        #[arg(required = true, num_args = 1..)]
+        scopes: Vec<String>,
 
         /// Output format
         #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
@@ -143,8 +221,12 @@ pub enum Commands {
         output: Option<PathBuf>,
     },
 
-    /// Print the active AI collaboration prompt for this project
-    Prompt,
+    /// Print the active AI collaboration prompt (or `--bootstrap` onboarding guide)
+    Prompt {
+        /// Print the incremental brownfield onboarding prompt (`non-mela -> mela`)
+        #[arg(long)]
+        bootstrap: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -199,6 +281,7 @@ pub fn run_cli(default_zero_mode: bool, bin_name: &str) -> ExitCode {
 fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
     let cli = Cli::parse();
     let force_zero = default_zero_mode || cli.zero;
+    let painter = cli.color.painter();
     let cwd = env::current_dir().context("failed to determine current directory")?;
 
     match cli.command {
@@ -206,10 +289,35 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             name,
             lang,
             zero_mode,
+            include,
+            exclude,
+            ignore,
             force,
         } => {
             let root = cli.root.unwrap_or(cwd);
-            cmd_init(&root, name, &lang, force_zero || zero_mode, force, bin_name)?;
+            cmd_init(
+                &root,
+                InitArgs {
+                    name,
+                    lang: &lang,
+                    zero_mode: force_zero || zero_mode,
+                    include,
+                    exclude,
+                    ignore,
+                    force,
+                    bin_name,
+                },
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Status {
+            untracked,
+            all_symbols,
+            format,
+        } => {
+            let root = resolve_root(cli.root, &cwd);
+            let cfg = MelaConfig::load_from_root(&root, force_zero)?;
+            cmd_status(&root, &cfg, untracked, all_symbols, format, painter)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Check {
@@ -223,7 +331,7 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             let report = validate_project(&index, &cfg, strict);
 
             match format {
-                BasicFormat::Text => print!("{}", format_check_report(&report)),
+                BasicFormat::Text => print!("{}", format_check_report_styled(&report, painter)),
                 BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
             }
 
@@ -236,23 +344,62 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
         Commands::Hash {
             scopes,
             write,
+            all,
             format,
         } => {
             let root = resolve_root(cli.root, &cwd);
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
-            cmd_hash(&root, &cfg, &scopes, write, format)?;
+            cmd_hash(&root, &cfg, &scopes, write, all, format, painter)?;
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Inspect { scope, format } => {
+        Commands::Search { terms, any, format } => {
+            let root = resolve_root(cli.root, &cwd);
+            let cfg = MelaConfig::load_from_root(&root, force_zero)?;
+            cmd_search(&root, &cfg, &terms, any, format, painter)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Inspect { scopes, format } => {
             let root = resolve_root(cli.root, &cwd);
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             let index = ProjectIndex::build(&root, &[], &cfg)?;
-            let Some(view) = build_inspect_view(&index, &scope) else {
-                bail!("scope `{scope}` not found in project");
-            };
+            let mut views = Vec::new();
+            for s in &scopes {
+                let Some(view) = build_inspect_view(&index, s) else {
+                    let s_low = s.to_ascii_lowercase();
+                    let hints: Vec<&str> = index
+                        .scopes
+                        .keys()
+                        .filter(|k| k.to_ascii_lowercase().contains(&s_low))
+                        .take(6)
+                        .map(String::as_str)
+                        .collect();
+                    if hints.is_empty() {
+                        bail!("scope `{s}` not found in project");
+                    } else {
+                        bail!(
+                            "scope `{s}` not found in project (matching scopes: {})",
+                            hints.join(", ")
+                        );
+                    }
+                };
+                views.push(view);
+            }
             match format {
-                BasicFormat::Text => print!("{}", format_inspect(&view)),
-                BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&view)?),
+                BasicFormat::Text => {
+                    for (i, v) in views.iter().enumerate() {
+                        if i > 0 {
+                            println!("{}", "-".repeat(60));
+                        }
+                        print!("{}", format_inspect_styled(v, painter));
+                    }
+                }
+                BasicFormat::Json => {
+                    if views.len() == 1 {
+                        println!("{}", serde_json::to_string_pretty(&views[0])?);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&views)?);
+                    }
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -273,17 +420,28 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                     cfg.graph.default_depth
                 }
             });
+            let effective_tokens = match tokens {
+                Some(0) => None,
+                Some(n) => Some(n),
+                None if scope.is_none() => Some(1800),
+                None => Some(3000),
+            };
             let view = build_context_view(
                 &index,
                 &cfg,
                 scope.as_deref(),
                 effective_depth,
                 reverse,
-                tokens,
+                effective_tokens,
             );
             match format {
-                ContextFormat::Text => print!("{}", format_context(&view, false)),
-                ContextFormat::Markdown => print!("{}", format_context(&view, true)),
+                ContextFormat::Text => print!("{}", format_context_styled(&view, false, painter)),
+                ContextFormat::Markdown => {
+                    print!(
+                        "{}",
+                        format_context_styled(&view, true, Painter::new(false))
+                    )
+                }
                 ContextFormat::Json => println!("{}", serde_json::to_string_pretty(&view)?),
             }
             Ok(ExitCode::SUCCESS)
@@ -328,8 +486,14 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                 }
             });
 
+            let text_painter = if output.is_some() {
+                Painter::new(false)
+            } else {
+                painter
+            };
+
             let rendered = match resolved_fmt {
-                GraphFormat::Text => format_graph_text(&graph),
+                GraphFormat::Text => format_graph_text_styled(&graph, text_painter),
                 GraphFormat::Json => serde_json::to_string_pretty(&graph)? + "\n",
                 GraphFormat::Mermaid => format_mermaid(&graph),
                 GraphFormat::Dot => format_dot(&graph),
@@ -349,10 +513,10 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Prompt => {
+        Commands::Prompt { bootstrap } => {
             let root = resolve_root(cli.root, &cwd);
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
-            let prompt = load_or_render_prompt(&root, &cfg, bin_name)?;
+            let prompt = load_or_render_prompt(&root, &cfg, bin_name, bootstrap)?;
             print!("{prompt}");
             Ok(ExitCode::SUCCESS)
         }
@@ -363,20 +527,26 @@ fn resolve_root(explicit_root: Option<PathBuf>, cwd: &Path) -> PathBuf {
     explicit_root.unwrap_or_else(|| MelaConfig::find_project_root(cwd))
 }
 
-fn cmd_init(
-    root: &Path,
+struct InitArgs<'a> {
     name: Option<String>,
-    lang: &str,
+    lang: &'a str,
     zero_mode: bool,
+    include: Vec<String>,
+    exclude: Vec<String>,
+    ignore: Vec<String>,
     force: bool,
-    bin_name: &str,
-) -> Result<()> {
+    bin_name: &'a str,
+}
+
+fn cmd_init(root: &Path, args: InitArgs<'_>) -> Result<()> {
     let mela_dir = root.join(MELA_DIR);
     let cfg_path = mela_dir.join(CONFIG_FILE);
     let prompt_path = mela_dir.join(PROMPT_FILE);
+    let bootstrap_path = mela_dir.join(BOOTSTRAP_FILE);
     let gitignore_path = mela_dir.join(".gitignore");
+    let melaignore_path = root.join(".melaignore");
 
-    if cfg_path.exists() && !force {
+    if cfg_path.exists() && !args.force {
         bail!(
             "{} already exists (pass `--force` to overwrite)",
             cfg_path.display()
@@ -386,21 +556,53 @@ fn cmd_init(
     fs::create_dir_all(&mela_dir)?;
 
     let mut cfg = MelaConfig::default();
-    cfg.project.name = name.unwrap_or_else(|| {
+    cfg.project.name = args.name.unwrap_or_else(|| {
         root.file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("project")
             .to_string()
     });
-    cfg.intent.language = lang.to_string();
-    if zero_mode {
+    cfg.intent.language = args.lang.to_string();
+    if args.zero_mode {
         cfg.language.mode = AdapterMode::Zero;
+    }
+    if !args.include.is_empty() {
+        cfg.project.include = args.include;
+    }
+    if !args.exclude.is_empty() {
+        for pat in args.exclude {
+            if !cfg.project.exclude.contains(&pat) {
+                cfg.project.exclude.push(pat);
+            }
+        }
     }
 
     fs::write(&cfg_path, cfg.to_commented_toml()?)?;
-    fs::write(&prompt_path, render_prompt(&cfg, bin_name))?;
+    fs::write(&prompt_path, render_prompt(&cfg, args.bin_name))?;
+    fs::write(
+        &bootstrap_path,
+        render_bootstrap_prompt(&cfg, args.bin_name),
+    )?;
     if !gitignore_path.exists() {
         fs::write(&gitignore_path, "cache.json\n")?;
+    }
+
+    if !args.ignore.is_empty() {
+        let mut content = if melaignore_path.exists() {
+            fs::read_to_string(&melaignore_path)?
+        } else {
+            "# Paths ignored by Meta-lang (`mela`)\n".to_string()
+        };
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+        for pat in &args.ignore {
+            if !content.lines().any(|l| l.trim() == pat.trim()) {
+                content.push_str(pat);
+                content.push('\n');
+            }
+        }
+        fs::write(&melaignore_path, content)?;
     }
 
     println!(
@@ -409,8 +611,226 @@ fn cmd_init(
         cfg.language.mode,
         cfg.intent.language
     );
-    println!("  Config: {}", cfg_path.display());
-    println!("  Prompt: {}", prompt_path.display());
+    println!("  Config:    {}", cfg_path.display());
+    println!("  Prompt:    {}", prompt_path.display());
+    println!("  Bootstrap: {}", bootstrap_path.display());
+    if !args.ignore.is_empty() {
+        println!("  Ignore:    {}", melaignore_path.display());
+    }
+    println!(
+        "Next: run `{} prompt` (greenfield) or `{} prompt --bootstrap` & `{} status --untracked` (existing repo).",
+        args.bin_name, args.bin_name, args.bin_name
+    );
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct UntrackedSymbolItem {
+    name: String,
+    kind: String,
+    is_public: bool,
+    line: usize,
+    governed_by_file_scope: bool,
+}
+
+#[derive(Serialize)]
+struct StatusReport {
+    project_name: String,
+    mode: String,
+    language: String,
+    scanned_files: usize,
+    ignored_files: usize,
+    governed_files: usize,
+    scope_count: usize,
+    synced_scopes: usize,
+    unsynced_scopes: usize,
+    reference_count: usize,
+    stale_references: usize,
+    valid: bool,
+    error_count: usize,
+    warning_count: usize,
+    total_symbols: usize,
+    scoped_symbols: usize,
+    untracked_public_symbols: usize,
+    untracked_private_symbols: usize,
+    untracked_by_file: BTreeMap<String, Vec<UntrackedSymbolItem>>,
+}
+
+fn cmd_status(
+    root: &Path,
+    cfg: &MelaConfig,
+    show_untracked: bool,
+    all_symbols: bool,
+    format: BasicFormat,
+    p: Painter,
+) -> Result<()> {
+    let index = ProjectIndex::build(root, &[], cfg)?;
+    let check = validate_project(&index, cfg, false);
+
+    let synced_scopes = index.scopes.values().filter(|s| s.hash_matches()).count();
+    let unsynced_scopes = index.scopes.len().saturating_sub(synced_scopes);
+    let stale_references = index
+        .edges
+        .iter()
+        .filter(|e| matches!(e.kind, RelationKind::Depends | RelationKind::Implements) && e.stale)
+        .count();
+
+    let governed_files_set: BTreeSet<&str> = index
+        .scopes
+        .values()
+        .map(|s| s.span.file.as_str())
+        .collect();
+
+    let mut scoped_symbols = 0usize;
+    let mut untracked_public = 0usize;
+    let mut untracked_private = 0usize;
+    let mut untracked_by_file: BTreeMap<String, Vec<UntrackedSymbolItem>> = BTreeMap::new();
+
+    for sym in &index.symbols {
+        let explicitly_ignored = index.ignored_symbol_lines.iter().any(|(f, line)| {
+            f == &sym.file
+                && *line < sym.start_line
+                && sym.attr_start_line.min(sym.start_line) <= *line + 3
+        });
+        if explicitly_ignored {
+            continue;
+        }
+
+        let directly_scoped = index.scopes.values().any(|s| {
+            s.span.file == sym.file
+                && s.boundary_style != BoundaryStyle::WholeFile
+                && s.kind != "module"
+                && s.span.start_line <= sym.start_line
+                && s.span.end_line >= sym.end_line
+        });
+        if directly_scoped {
+            scoped_symbols += 1;
+            continue;
+        }
+
+        let governed_by_file_scope = index.scopes.values().any(|s| {
+            s.span.file == sym.file
+                && (s.boundary_style == BoundaryStyle::WholeFile || s.kind == "module")
+                && s.span.start_line <= sym.start_line
+                && s.span.end_line >= sym.end_line
+        });
+
+        if sym.is_public {
+            untracked_public += 1;
+        } else {
+            untracked_private += 1;
+        }
+
+        if sym.is_public || all_symbols {
+            untracked_by_file
+                .entry(sym.file.clone())
+                .or_default()
+                .push(UntrackedSymbolItem {
+                    name: sym.name.clone(),
+                    kind: sym.kind.clone(),
+                    is_public: sym.is_public,
+                    line: sym.start_line,
+                    governed_by_file_scope,
+                });
+        }
+    }
+
+    let report = StatusReport {
+        project_name: cfg.project.name.clone(),
+        mode: format!("{:?}", cfg.language.mode).to_lowercase(),
+        language: cfg.intent.language.clone(),
+        scanned_files: index.scanned_files,
+        ignored_files: index.ignored_files.len(),
+        governed_files: governed_files_set.len(),
+        scope_count: index.scopes.len(),
+        synced_scopes,
+        unsynced_scopes,
+        reference_count: index.references.len(),
+        stale_references,
+        valid: check.valid,
+        error_count: check.error_count,
+        warning_count: check.warning_count,
+        total_symbols: index.symbols.len(),
+        scoped_symbols,
+        untracked_public_symbols: untracked_public,
+        untracked_private_symbols: untracked_private,
+        untracked_by_file,
+    };
+
+    match format {
+        BasicFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        BasicFormat::Text => {
+            let health = if report.valid {
+                p.green("VALID")
+            } else {
+                p.red(&format!("INVALID ({} error(s))", report.error_count))
+            };
+            println!(
+                "Project:    {} (mode: {}, lang: {}) [{}]",
+                p.bold(&report.project_name),
+                report.mode,
+                report.language,
+                health
+            );
+            println!(
+                "Files:      {} scanned, {} with Scopes, {} ignored via @scope.ignore-file",
+                report.scanned_files, report.governed_files, report.ignored_files
+            );
+            println!(
+                "Scopes:     {} total ({} synced, {} unsynced)",
+                report.scope_count, report.synced_scopes, report.unsynced_scopes
+            );
+            println!(
+                "References: {} total ({} stale)",
+                report.reference_count, report.stale_references
+            );
+            println!(
+                "Symbols:    {} directly scoped | {} public untracked, {} internal untracked",
+                report.scoped_symbols,
+                report.untracked_public_symbols,
+                report.untracked_private_symbols
+            );
+
+            if show_untracked {
+                if report.untracked_by_file.is_empty() {
+                    println!(
+                        "\n{}",
+                        p.green("No untracked symbols matching filter (all symbols governed or ignored).")
+                    );
+                } else {
+                    println!("\nUntracked Candidate Symbols (leaf-first onboarding candidates):");
+                    for (file, syms) in &report.untracked_by_file {
+                        println!("  {} ({} symbol(s)):", p.cyan(file), syms.len());
+                        for sym in syms {
+                            let vis = if sym.is_public { "pub" } else { "priv" };
+                            let mod_note = if sym.governed_by_file_scope {
+                                " (inside file/module scope)"
+                            } else {
+                                ""
+                            };
+                            println!(
+                                "    - {:<14} {} {:<28} @ {}:{}{}",
+                                format!("[{vis} {}]", sym.kind),
+                                p.bold(&sym.name),
+                                "",
+                                file,
+                                sym.line,
+                                p.dim(mod_note)
+                            );
+                        }
+                    }
+                }
+            } else if report.untracked_public_symbols > 0 {
+                println!(
+                    "Hint:       run `mela status --untracked` to inspect {} untracked public symbol(s).",
+                    report.untracked_public_symbols
+                );
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -431,12 +851,252 @@ struct StaleCallerInfo {
     caller: String,
     location: String,
     declared_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_line: Option<String>,
 }
 
 #[derive(Serialize)]
 struct HashCommandReport {
+    root: String,
     updated_count: usize,
     entries: Vec<HashEntryReport>,
+}
+
+#[derive(Serialize)]
+struct SearchHit {
+    id: String,
+    kind: String,
+    location: String,
+    hash: String,
+    intent: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    matched_lines: Vec<String>,
+    callers: Vec<String>,
+    callees: Vec<String>,
+    #[serde(skip)]
+    rank_score: usize,
+}
+
+fn cmd_search(
+    root: &Path,
+    cfg: &MelaConfig,
+    terms: &[String],
+    match_any: bool,
+    format: BasicFormat,
+    p: Painter,
+) -> Result<()> {
+    let index = ProjectIndex::build(root, &[], cfg)?;
+
+    // Each positional term may contain `|` OR-alternatives: `"foo|bar"`.
+    let groups: Vec<Vec<String>> = terms
+        .iter()
+        .map(|t| {
+            t.split('|')
+                .map(|part| part.trim().to_ascii_lowercase())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|g| !g.is_empty())
+        .collect();
+
+    let mut file_lines_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let scopes_by_file: BTreeMap<String, Vec<&Scope>> = {
+        let mut map: BTreeMap<String, Vec<&Scope>> = BTreeMap::new();
+        for s in index.scopes.values() {
+            map.entry(s.span.file.clone()).or_default().push(s);
+        }
+        map
+    };
+
+    let mut hits = Vec::new();
+    for s in index.scopes.values() {
+        let refs_text: String = index
+            .edges
+            .iter()
+            .filter(|e| e.from == s.id)
+            .map(|e| format!("{} {}", e.to, e.intent))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let meta_hay = format!(
+            "{} {} {} {} {}",
+            s.id.to_ascii_lowercase(),
+            s.span.file.to_ascii_lowercase(),
+            s.symbol_name.as_deref().unwrap_or("").to_ascii_lowercase(),
+            s.intent.to_ascii_lowercase(),
+            refs_text.to_ascii_lowercase()
+        );
+
+        let lines = file_lines_cache
+            .entry(s.span.file.clone())
+            .or_insert_with(|| {
+                fs::read_to_string(root.join(&s.span.file))
+                    .map(|src| src.lines().map(str::to_string).collect())
+                    .unwrap_or_default()
+            });
+        let siblings = scopes_by_file
+            .get(&s.span.file)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let my_len = s.span.end_line.saturating_sub(s.span.start_line);
+
+        let mut own_body_lower = String::new();
+        let mut own_body_lines: Vec<(usize, &str)> = Vec::new();
+        if !lines.is_empty() && s.span.start_line >= 1 {
+            let end_idx = s.span.end_line.min(lines.len());
+            for (idx0, raw_line) in lines
+                .iter()
+                .enumerate()
+                .take(end_idx)
+                .skip(s.span.start_line - 1)
+            {
+                let ln = idx0 + 1;
+                let claimed_by_inner = siblings.iter().any(|other| {
+                    other.id != s.id
+                        && other.span.start_line <= ln
+                        && ln <= other.span.end_line
+                        && other.span.end_line.saturating_sub(other.span.start_line) < my_len
+                });
+                if !claimed_by_inner {
+                    own_body_lower.push_str(&raw_line.to_ascii_lowercase());
+                    own_body_lower.push('\n');
+                    own_body_lines.push((ln, raw_line.as_str()));
+                }
+            }
+        }
+
+        let combined_hay = format!("{meta_hay}\n{own_body_lower}");
+        let group_matches: Vec<bool> = groups
+            .iter()
+            .map(|alts| alts.iter().any(|alt| combined_hay.contains(alt)))
+            .collect();
+        let matched = if groups.is_empty() {
+            false
+        } else if match_any {
+            group_matches.iter().any(|&m| m)
+        } else {
+            group_matches.iter().all(|&m| m)
+        };
+        if !matched {
+            continue;
+        }
+
+        // Compute rank score & collect up to 3 matching body lines for non-trivial needles
+        let all_alts: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g.iter().map(String::as_str))
+            .collect();
+        let meta_alt_hits = all_alts
+            .iter()
+            .filter(|alt| meta_hay.contains(**alt))
+            .count();
+        let total_alt_hits = all_alts
+            .iter()
+            .filter(|alt| combined_hay.contains(**alt))
+            .count();
+        let id_exact_bonus = usize::from(all_alts.iter().any(|alt| {
+            let id_l = s.id.to_ascii_lowercase();
+            id_l == *alt || id_l.ends_with(&format!(".{alt}"))
+        })) * 20;
+        let rank_score = id_exact_bonus + meta_alt_hits * 5 + total_alt_hits;
+
+        let mut matched_lines = Vec::new();
+        for (ln, raw) in &own_body_lines {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || trimmed.starts_with("//")
+                || trimmed.starts_with("<!--")
+                || trimmed.starts_with("/*")
+            {
+                continue;
+            }
+            let low = trimmed.to_ascii_lowercase();
+            if all_alts.iter().any(|alt| low.contains(*alt)) {
+                matched_lines.push(format!("L{ln}: {trimmed}"));
+                if matched_lines.len() >= 3 {
+                    break;
+                }
+            }
+        }
+
+        let callers: Vec<String> = index
+            .edges
+            .iter()
+            .filter(|e| e.kind == RelationKind::Depends && e.to == s.id)
+            .map(|e| format!("{} ({})", e.from, e.location))
+            .collect();
+        let callees: Vec<String> = index
+            .edges
+            .iter()
+            .filter(|e| e.kind == RelationKind::Depends && e.from == s.id)
+            .map(|e| {
+                if let Some(ts) = index.scopes.get(&e.to) {
+                    format!("{} ({}:{})", e.to, ts.span.file, ts.span.start_line)
+                } else {
+                    e.to.clone()
+                }
+            })
+            .collect();
+        hits.push(SearchHit {
+            id: s.id.clone(),
+            kind: s.kind.clone(),
+            location: format!("{}:{}-{}", s.span.file, s.span.start_line, s.span.end_line),
+            hash: s.computed_hash.clone(),
+            intent: s.intent.clone(),
+            matched_lines,
+            callers,
+            callees,
+            rank_score,
+        });
+    }
+
+    hits.sort_by(|a, b| {
+        b.rank_score
+            .cmp(&a.rank_score)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    match format {
+        BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&hits)?),
+        BasicFormat::Text => {
+            if hits.is_empty() {
+                println!(
+                    "No Scopes matched query `{}` (root: {}).",
+                    terms.join(" "),
+                    root.display()
+                );
+            } else {
+                println!(
+                    "Found {} Scope(s) matching `{}` (root: {}):",
+                    hits.len(),
+                    p.bold(&terms.join(" ")),
+                    p.dim(&root.display().to_string())
+                );
+                for h in &hits {
+                    println!(
+                        "\n{} ({}) @ {} | {}",
+                        p.cyan(&h.id),
+                        h.kind,
+                        p.bold(&h.location),
+                        p.dim(&h.hash)
+                    );
+                    for l in h.intent.lines() {
+                        println!("  | {l}");
+                    }
+                    for ml in &h.matched_lines {
+                        println!("  {} {ml}", p.dim("match:"));
+                    }
+                    if !h.callees.is_empty() {
+                        println!("  -> calls: {}", h.callees.join(", "));
+                    }
+                    if !h.callers.is_empty() {
+                        println!("  <- called by: {}", h.callers.join(", "));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn cmd_hash(
@@ -444,7 +1104,9 @@ fn cmd_hash(
     cfg: &MelaConfig,
     filter_scopes: &[String],
     write: bool,
+    show_all: bool,
     format: BasicFormat,
+    p: Painter,
 ) -> Result<()> {
     let index = ProjectIndex::build(root, &[], cfg)?;
 
@@ -462,7 +1124,7 @@ fn cmd_hash(
     };
 
     // Group scopes to write by file
-    let mut updated_ids = std::collections::BTreeSet::new();
+    let mut updated_ids = BTreeSet::new();
     if write {
         let mut by_file: BTreeMap<&str, Vec<&Scope>> = BTreeMap::new();
         for s in &selected {
@@ -474,7 +1136,11 @@ fn cmd_hash(
             let abs_file = root.join(rel_file);
             let source = fs::read_to_string(&abs_file)
                 .with_context(|| format!("failed to read {}", abs_file.display()))?;
-            let (new_source, count) = rewrite_scope_hashes_in_source(&source, &scopes_in_file);
+            let (new_source, count) = rewrite_scope_hashes_in_source_with_prefix(
+                &source,
+                &scopes_in_file,
+                &cfg.annotation.tag_prefix,
+            );
             if count > 0 {
                 fs::write(&abs_file, new_source)
                     .with_context(|| format!("failed to write {}", abs_file.display()))?;
@@ -485,7 +1151,9 @@ fn cmd_hash(
         }
     }
 
+    let mut file_lines_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut entries = Vec::new();
+    let mut total_stale_callers = 0usize;
     for s in &selected {
         let was_matching = s.hash_matches();
         let updated = updated_ids.contains(&s.id);
@@ -507,12 +1175,28 @@ fn cmd_hash(
                     && e.to == s.id
                     && e.stale
             })
-            .map(|e| StaleCallerInfo {
-                caller: e.from.clone(),
-                location: e.location.clone(),
-                declared_version: e.declared_version.clone(),
+            .map(|e| {
+                let source_line = e.location.rsplit_once(':').and_then(|(f, l_str)| {
+                    let ln = l_str.parse::<usize>().ok()?;
+                    if ln == 0 {
+                        return None;
+                    }
+                    let lines = file_lines_cache.entry(f.to_string()).or_insert_with(|| {
+                        fs::read_to_string(root.join(f))
+                            .map(|src| src.lines().map(str::to_string).collect())
+                            .unwrap_or_default()
+                    });
+                    lines.get(ln - 1).cloned()
+                });
+                StaleCallerInfo {
+                    caller: e.from.clone(),
+                    location: e.location.clone(),
+                    declared_version: e.declared_version.clone(),
+                    source_line,
+                }
             })
             .collect();
+        total_stale_callers += stale_callers.len();
 
         entries.push(HashEntryReport {
             id: s.id.clone(),
@@ -527,6 +1211,7 @@ fn cmd_hash(
     }
 
     let report = HashCommandReport {
+        root: root.display().to_string(),
         updated_count: updated_ids.len(),
         entries,
     };
@@ -536,30 +1221,73 @@ fn cmd_hash(
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         BasicFormat::Text => {
+            let compact = !show_all && filter_scopes.is_empty();
+            let any_visible = report
+                .entries
+                .iter()
+                .any(|e| !compact || e.status != "up-to-date" || !e.stale_callers.is_empty());
+            if any_visible {
+                println!("{} {}", p.dim("Root:"), report.root);
+            }
+            let mut hidden_synced = 0usize;
             for e in &report.entries {
+                if compact && e.status == "up-to-date" && e.stale_callers.is_empty() {
+                    hidden_synced += 1;
+                    continue;
+                }
                 let decl = e.declared_hash.as_deref().unwrap_or("<none>");
+                let tag_raw = format!("[{}]", e.status);
+                let padded = format!("{tag_raw:<12}");
+                let styled_tag = match e.status.as_str() {
+                    "up-to-date" => p.green(&padded),
+                    "updated" => p.cyan(&padded),
+                    _ => p.yellow(&padded),
+                };
                 println!(
-                    "{:<11} {:<28} computed={} (declared={}) @ {}:{}",
-                    format!("[{}]", e.status),
-                    e.id,
+                    "{} {:<28} computed={} (declared={}) @ {}:{}",
+                    styled_tag,
+                    p.bold(&e.id),
                     e.computed_hash,
-                    decl,
+                    p.dim(decl),
                     e.file,
                     e.line
                 );
                 for sc in &e.stale_callers {
                     println!(
-                        "            ! stale reference in `{}` @ {} (has {})",
+                        "             {} stale reference in `{}` @ {} (has {}, target is now {})",
+                        p.yellow("!"),
                         sc.caller,
                         sc.location,
-                        sc.declared_version.as_deref().unwrap_or("<missing>")
+                        sc.declared_version.as_deref().unwrap_or("<missing>"),
+                        e.computed_hash
                     );
+                    if let Some(raw_line) = &sc.source_line {
+                        let ln_label = sc
+                            .location
+                            .rsplit_once(':')
+                            .map(|(_, l)| format!("line {l}:"))
+                            .unwrap_or_else(|| "line:".to_string());
+                        println!("               {} {}", p.dim(&ln_label), raw_line);
+                    }
                 }
+            }
+            if hidden_synced > 0 {
+                println!(
+                    "{} scope(s) already up-to-date (pass `--all` to list every scope).",
+                    hidden_synced
+                );
             }
             if write {
                 println!(
                     "Updated {} Scope hash(es). (Reference hashes are never auto-modified.)",
                     report.updated_count
+                );
+            }
+            if total_stale_callers > 0 {
+                println!(
+                    "{} {} downstream reference(s) now point to older Scope hashes; review compatibility and update their `@ref` hashes manually.",
+                    p.yellow("Note:"),
+                    total_stale_callers
                 );
             }
         }

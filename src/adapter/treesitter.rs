@@ -4,6 +4,47 @@ use crate::adapter::AdapterAnalysis;
 use crate::model::{AstSymbol, DetectedCall};
 use crate::scanner::{LineSlice, split_lines_with_offsets};
 
+pub fn extract_string_literal_ranges(source: &str, lang_key: &str) -> Vec<(usize, usize)> {
+    let mut parser = Parser::new();
+    let ts_lang = match lang_key {
+        "rust" => tree_sitter_rust::LANGUAGE.into(),
+        "python" => tree_sitter_python::LANGUAGE.into(),
+        "go" => tree_sitter_go::LANGUAGE.into(),
+        "typescript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "javascript" => tree_sitter_javascript::LANGUAGE.into(),
+        _ => return Vec::new(),
+    };
+    if parser.set_language(&ts_lang).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return Vec::new();
+    };
+    let mut ranges = Vec::new();
+    collect_literal_spans(tree.root_node(), &mut ranges);
+    ranges
+}
+
+fn collect_literal_spans(node: Node<'_>, out: &mut Vec<(usize, usize)>) {
+    if matches!(
+        node.kind(),
+        "string_literal"
+            | "raw_string_literal"
+            | "string"
+            | "template_string"
+            | "interpreted_string_literal"
+            | "char_literal"
+    ) {
+        out.push((node.start_byte(), node.end_byte()));
+        return;
+    }
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        collect_literal_spans(ch, out);
+    }
+}
+
 pub fn analyze(rel_path: &str, source: &str, lang_key: &str) -> AdapterAnalysis {
     let mut parser = Parser::new();
     let (adapter_name, ts_lang) = match lang_key {
@@ -408,10 +449,12 @@ fn extract_ts_js_node(
 }
 
 fn parse_call_target(func: Node<'_>, rel_path: &str, src: &[u8]) -> Option<DetectedCall> {
-    let raw = node_text(func, src).trim();
-    if raw.is_empty() || raw.contains('\n') {
+    let raw_full = node_text(func, src).trim();
+    if raw_full.is_empty() || raw_full.contains('\n') {
         return None;
     }
+    let stripped_generics = strip_generic_args(raw_full);
+    let raw = stripped_generics.trim();
 
     let (qualifier, short_name) = if let Some((q, name)) = raw.rsplit_once("::") {
         (Some(q.trim().to_string()), name.trim().to_string())
@@ -437,4 +480,33 @@ fn parse_call_target(func: Node<'_>, rel_path: &str, src: &[u8]) -> Option<Detec
         line: func.start_position().row + 1,
         enclosing_scope: None,
     })
+}
+
+fn strip_generic_args(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut angle_depth = 0usize;
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        // Strip Rust turbofish `::<...>` as well as TS/Go `<...>`
+        if angle_depth == 0
+            && i + 2 < chars.len()
+            && chars[i] == ':'
+            && chars[i + 1] == ':'
+            && chars[i + 2] == '<'
+        {
+            angle_depth = 1;
+            i += 3;
+            continue;
+        }
+        if chars[i] == '<' {
+            angle_depth += 1;
+        } else if chars[i] == '>' {
+            angle_depth = angle_depth.saturating_sub(1);
+        } else if angle_depth == 0 {
+            out.push(chars[i]);
+        }
+        i += 1;
+    }
+    out
 }

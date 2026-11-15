@@ -1,13 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{MelaConfig, RequireFnScope, RuleSeverity};
 use crate::index::ProjectIndex;
-use crate::model::{Diagnostic, DiagnosticCode, Scope, Severity, hashes_match};
+use crate::model::{BoundaryStyle, Diagnostic, DiagnosticCode, Scope, Severity, hashes_match};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckReport {
+    pub root: String,
     pub valid: bool,
     pub error_count: usize,
     pub warning_count: usize,
@@ -16,6 +18,8 @@ pub struct CheckReport {
     pub reference_count: usize,
     pub scanned_files: usize,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub snippets: BTreeMap<String, String>,
 }
 
 pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) -> CheckReport {
@@ -30,8 +34,18 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
             if cfg.scope.require_fn_scope == RequireFnScope::Public && !sym.is_public {
                 continue;
             }
+            let explicitly_ignored = index.ignored_symbol_lines.iter().any(|(f, line)| {
+                f == &sym.file
+                    && *line < sym.start_line
+                    && sym.attr_start_line.min(sym.start_line) <= *line + 3
+            });
+            if explicitly_ignored {
+                continue;
+            }
             let covered = index.scopes.values().any(|s| {
                 s.span.file == sym.file
+                    && s.boundary_style != BoundaryStyle::WholeFile
+                    && s.kind != "module"
                     && s.span.start_line <= sym.start_line
                     && s.span.end_line >= sym.end_line
             });
@@ -47,7 +61,7 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                     line: Some(sym.start_line),
                     scope_id: None,
                     hint: Some(format!(
-                        "Add `@scope <module>.{}` with Intent above `{}`",
+                        "Add `@scope <module>.{}` above `{}`, or `@scope.ignore` to exempt it",
                         sym.name, sym.name
                     )),
                 });
@@ -178,32 +192,48 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                         hint: None,
                     });
                 }
-                Some(target_scope) => {
-                    if let Some(decl_hash) = &imp.declared_hash
-                        && !hashes_match(decl_hash, &target_scope.computed_hash)
-                    {
+                Some(target_scope) => match &imp.declared_hash {
+                    None if cfg.validation.require_implements_hash => {
                         diags.push(Diagnostic {
-                                severity: Severity::Error,
-                                code: DiagnosticCode::ImplementsHashStale,
-                                message: format!(
-                                    "scope `{}` implements `{}` at stale hash `{}` (target current hash: `{}` at {}:{})",
-                                    scope.id,
-                                    imp.target,
-                                    decl_hash,
-                                    target_scope.computed_hash,
-                                    target_scope.span.file,
-                                    target_scope.span.start_line
-                                ),
-                                file: Some(scope.span.file.clone()),
-                                line: Some(imp.line),
-                                scope_id: Some(scope.id.clone()),
-                                hint: Some(format!(
-                                    "Verify implementation still satisfies `{}` and update `@implements {} {}`",
-                                    imp.target, imp.target, target_scope.computed_hash
-                                )),
-                            });
+                            severity: Severity::Error,
+                            code: DiagnosticCode::RefHashMissing,
+                            message: format!(
+                                "scope `{}` `@implements {}` is missing target Spec hash",
+                                scope.id, imp.target
+                            ),
+                            file: Some(scope.span.file.clone()),
+                            line: Some(imp.line),
+                            scope_id: Some(scope.id.clone()),
+                            hint: Some(format!(
+                                "Target `{}` currently has hash `{}`",
+                                imp.target, target_scope.computed_hash
+                            )),
+                        });
                     }
-                }
+                    Some(decl_hash) if !hashes_match(decl_hash, &target_scope.computed_hash) => {
+                        diags.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: DiagnosticCode::ImplementsHashStale,
+                            message: format!(
+                                "scope `{}` implements `{}` at stale hash `{}` (target current hash: `{}` at {}:{})",
+                                scope.id,
+                                imp.target,
+                                decl_hash,
+                                target_scope.computed_hash,
+                                target_scope.span.file,
+                                target_scope.span.start_line
+                            ),
+                            file: Some(scope.span.file.clone()),
+                            line: Some(imp.line),
+                            scope_id: Some(scope.id.clone()),
+                            hint: Some(format!(
+                                "Verify implementation still satisfies `{}` and update `@implements {} {}`",
+                                imp.target, imp.target, target_scope.computed_hash
+                            )),
+                        });
+                    }
+                    _ => {}
+                },
             }
         }
     }
@@ -372,6 +402,12 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                         });
                     }
                     Some(decl) if !hashes_match(decl, &target_scope.computed_hash) => {
+                        let target_summary = target_scope
+                            .intent
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .map(|l| l.trim())
+                            .unwrap_or("<empty>");
                         diags.push(Diagnostic {
                             severity: Severity::Error,
                             code: DiagnosticCode::RefHashStale,
@@ -386,8 +422,8 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                             line: Some(r.span.start_line),
                             scope_id: r.source_scope.clone(),
                             hint: Some(format!(
-                                "Inspect changes in `{}`, update call/Intent if needed, then set hash to `{}`",
-                                target_scope.id, target_scope.computed_hash
+                                "Target `{}` intent: \"{}\". Verify call compatibility, then update `@ref` hash to `{}`",
+                                target_scope.id, target_summary, target_scope.computed_hash
                             )),
                         });
                     }
@@ -411,6 +447,29 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
             .then_with(|| a.line.cmp(&b.line))
     });
 
+    // Populate exact source-line snippets for diagnostics so AI agents can call `edit_file`
+    // directly without redundant `read_file` round-trips.
+    let mut file_cache: HashMap<String, Vec<String>> = HashMap::new();
+    let mut snippets = BTreeMap::new();
+    for d in &diags {
+        if let (Some(f), Some(l)) = (&d.file, d.line)
+            && l >= 1
+        {
+            let key = format!("{f}:{l}");
+            if snippets.contains_key(&key) {
+                continue;
+            }
+            let lines = file_cache.entry(f.clone()).or_insert_with(|| {
+                fs::read_to_string(index.root.join(f))
+                    .map(|s| s.lines().map(str::to_string).collect())
+                    .unwrap_or_default()
+            });
+            if let Some(raw_line) = lines.get(l - 1) {
+                snippets.insert(key, raw_line.clone());
+            }
+        }
+    }
+
     let error_count = diags
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -425,6 +484,7 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
         .count();
 
     CheckReport {
+        root: index.root.display().to_string(),
         valid: error_count == 0,
         error_count,
         warning_count,
@@ -433,6 +493,7 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
         reference_count: index.references.len(),
         scanned_files: index.scanned_files,
         diagnostics: diags,
+        snippets,
     }
 }
 
@@ -482,6 +543,7 @@ fn check_ast_calls(
         };
 
         // Narrow candidates using qualifier if available (e.g. `auth.verify_token` or `auth::verify_token`)
+        let mut receiver_unmatched = false;
         let narrowed: Vec<&Scope> = if let Some(qual) = &call.qualifier {
             if qual == "self" || qual == "this" || qual == "cls" {
                 candidates
@@ -493,21 +555,26 @@ fn check_ast_calls(
                 let last_seg = qual
                     .rsplit([':', '.'])
                     .find(|seg| !seg.is_empty())
-                    .unwrap_or(qual);
+                    .unwrap_or(qual)
+                    .to_ascii_lowercase();
                 let matched: Vec<&Scope> = candidates
                     .iter()
                     .copied()
-                    .filter(|s| s.id.contains(last_seg) || s.span.file.contains(last_seg))
+                    .filter(|s| {
+                        s.id.to_ascii_lowercase().contains(&last_seg)
+                            || s.span.file.to_ascii_lowercase().contains(&last_seg)
+                    })
                     .collect();
                 if matched.is_empty() {
+                    // Per §6.2 & §11: do NOT falsely assume an arbitrary receiver variable
+                    // (e.g. `dict.get()`, `buf.write()`) calls an unrelated module's Scope.
+                    receiver_unmatched = true;
                     candidates.clone()
                 } else {
                     matched
                 }
             }
         } else {
-            // Prefer same-file scope only if multiple candidates exist and one is in the same file?
-            // No: per §6.2 & §11, do NOT guess ambiguously across modules without qualifier!
             candidates.clone()
         };
 
@@ -521,7 +588,7 @@ fn check_ast_calls(
             continue;
         }
 
-        if non_self.len() == 1 {
+        if non_self.len() == 1 && !receiver_unmatched {
             let target = non_self[0];
             let has_ref = index.references.iter().any(|r| {
                 r.source_scope.as_deref() == Some(caller_id.as_str()) && r.target == target.id
@@ -590,9 +657,14 @@ fn check_ast_calls(
 
 fn is_placeholder_hash(s: &str) -> bool {
     let t = s.trim();
-    t.is_empty()
+    if t.is_empty()
         || t.contains('<')
         || t.contains('>')
         || t.eq_ignore_ascii_case("pending")
         || t.eq_ignore_ascii_case("todo")
+    {
+        return true;
+    }
+    let hex_part = t.strip_prefix("sha256:").unwrap_or(t);
+    hex_part.len() >= 4 && hex_part.chars().all(|c| c == '0')
 }

@@ -122,3 +122,143 @@ fn strip_strings_simple(s: &str) -> String {
     }
     out
 }
+
+/// Extracts CommonMark fenced code block byte spans (` ``` ` or ` ~~~ `) in Markdown files
+/// so example code blocks inside docs never trigger false `@scope` or `@ref` matches.
+pub fn extract_markdown_fence_ranges(source: &str) -> Vec<(usize, usize)> {
+    let lines = split_lines_with_offsets(source);
+    let mut ranges = Vec::new();
+    let mut open_fence: Option<(char, usize, usize)> = None;
+
+    for l in &lines {
+        let trimmed = l.text.trim_start();
+        if let Some((fence_ch, fence_len, start_byte)) = open_fence {
+            let count = trimmed.chars().take_while(|&c| c == fence_ch).count();
+            if count >= fence_len && trimmed[count..].trim().is_empty() {
+                ranges.push((start_byte, l.end_byte));
+                open_fence = None;
+            }
+        } else {
+            for ch in ['`', '~'] {
+                let count = trimmed.chars().take_while(|&c| c == ch).count();
+                if count >= 3 {
+                    open_fence = Some((ch, count, l.start_byte));
+                    break;
+                }
+            }
+        }
+    }
+    if let Some((_, _, start_byte)) = open_fence {
+        ranges.push((start_byte, source.len()));
+    }
+    ranges
+}
+
+/// Lightweight multiline string literal detector (`"""..."""`, `'''...'''`, and Rust `r#*"..."#*`)
+/// used when running in language-agnostic `zero` mode (`melao`).
+pub fn extract_zero_multiline_string_ranges(source: &str) -> Vec<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let mut ranges = Vec::new();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        // Skip single-line comments so quotes inside comments don't open fake multiline strings
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'#' && !(i + 1 < bytes.len() && bytes[i + 1] == b'[') {
+            // Only treat `#` as comment if not preceded by `r` (`r#"..."#`)
+            let prev_is_r = i > 0 && (bytes[i - 1] == b'r' || bytes[i - 1] == b'#');
+            if !prev_is_r {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+
+        // Triple quotes `"""` or `'''`
+        if i + 2 < bytes.len()
+            && ((bytes[i] == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"')
+                || (bytes[i] == b'\'' && bytes[i + 1] == b'\'' && bytes[i + 2] == b'\''))
+        {
+            let q = bytes[i];
+            let start = i;
+            i += 3;
+            while i + 2 < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q && bytes[i + 1] == q && bytes[i + 2] == q {
+                    i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            ranges.push((start, i.min(bytes.len())));
+            continue;
+        }
+
+        // Rust raw string `r#"..."#` / `r##"..."##`
+        if bytes[i] == b'r' && i + 1 < bytes.len() && (bytes[i + 1] == b'#' || bytes[i + 1] == b'"')
+        {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if prev_ok {
+                let start = i;
+                let mut hashes = 0usize;
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    j += 1;
+                    while j < bytes.len() {
+                        if bytes[j] == b'"' {
+                            let mut k = 0usize;
+                            while j + 1 + k < bytes.len() && k < hashes && bytes[j + 1 + k] == b'#'
+                            {
+                                k += 1;
+                            }
+                            if k == hashes {
+                                j += 1 + hashes;
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    ranges.push((start, j.min(bytes.len())));
+                    i = j;
+                    continue;
+                }
+            }
+        }
+
+        // Regular single-line `"..."` string so `"r#\""` inside a normal string doesn't confuse scanner
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            ranges.push((start, i.min(bytes.len())));
+            continue;
+        }
+
+        i += 1;
+    }
+
+    ranges
+}

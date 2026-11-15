@@ -5,51 +5,124 @@ use crate::graph::{ContextView, GraphData, GraphNode, InspectView};
 use crate::model::{RelationKind, Severity};
 use crate::validator::CheckReport;
 
+#[derive(Debug, Clone, Copy)]
+pub struct Painter {
+    pub color: bool,
+}
+
+impl Painter {
+    pub fn new(color: bool) -> Self {
+        Self { color }
+    }
+
+    fn paint(&self, code: &str, text: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+
+    pub fn bold(&self, s: &str) -> String {
+        self.paint("1", s)
+    }
+    pub fn dim(&self, s: &str) -> String {
+        self.paint("2", s)
+    }
+    pub fn red(&self, s: &str) -> String {
+        self.paint("31;1", s)
+    }
+    pub fn green(&self, s: &str) -> String {
+        self.paint("32;1", s)
+    }
+    pub fn yellow(&self, s: &str) -> String {
+        self.paint("33;1", s)
+    }
+    pub fn cyan(&self, s: &str) -> String {
+        self.paint("36;1", s)
+    }
+}
+
 pub fn format_check_report(report: &CheckReport) -> String {
+    format_check_report_styled(report, Painter::new(false))
+}
+
+pub fn format_check_report_styled(report: &CheckReport, p: Painter) -> String {
     let mut out = String::new();
+
+    if !report.diagnostics.is_empty() && !report.root.is_empty() {
+        let _ = writeln!(out, "{} {}", p.dim("Root:"), report.root);
+    }
 
     for d in &report.diagnostics {
         let sev_tag = match d.severity {
-            Severity::Error => "ERROR",
-            Severity::Warning => "WARN ",
-            Severity::Info => "INFO ",
+            Severity::Error => p.red("[ERROR]"),
+            Severity::Warning => p.yellow("[WARN ]"),
+            Severity::Info => p.cyan("[INFO ]"),
         };
         let loc = match (&d.file, d.line) {
             (Some(f), Some(l)) => format!("{f}:{l}"),
             (Some(f), None) => f.clone(),
             _ => "<project>".to_string(),
         };
-        let _ = writeln!(out, "[{sev_tag}] {:?} at {loc}: {}", d.code, d.message);
+        let _ = writeln!(
+            out,
+            "{sev_tag} {} at {}: {}",
+            p.bold(&format!("{:?}", d.code)),
+            p.dim(&loc),
+            d.message
+        );
+        if let (Some(l), Some(snip)) = (d.line, report.snippets.get(&loc)) {
+            let _ = writeln!(out, "        {} {snip}", p.dim(&format!("line {l}:")));
+        }
         if let Some(hint) = &d.hint {
-            let _ = writeln!(out, "        hint: {hint}");
+            let _ = writeln!(out, "        {} {hint}", p.dim("hint:"));
         }
     }
 
     if report.valid {
         let _ = writeln!(
             out,
-            "OK: {} file(s) scanned, {} scope(s), {} reference(s) verified ({} warning(s)).",
-            report.scanned_files, report.scope_count, report.reference_count, report.warning_count
+            "{}: {} file(s) scanned, {} scope(s), {} reference(s) verified ({} warning(s)).",
+            p.green("OK"),
+            report.scanned_files,
+            report.scope_count,
+            report.reference_count,
+            report.warning_count
         );
     } else {
         let _ = writeln!(
             out,
-            "FAILED: {} error(s), {} warning(s) across {} scope(s) and {} reference(s).",
-            report.error_count, report.warning_count, report.scope_count, report.reference_count
+            "{}: {} error(s), {} warning(s) across {} scope(s) and {} reference(s).",
+            p.red("FAILED"),
+            report.error_count,
+            report.warning_count,
+            report.scope_count,
+            report.reference_count
         );
     }
     out
 }
 
 pub fn format_inspect(view: &InspectView) -> String {
+    format_inspect_styled(view, Painter::new(false))
+}
+
+pub fn format_inspect_styled(view: &InspectView, p: Painter) -> String {
     let mut out = String::new();
     let s = &view.scope;
 
-    let _ = writeln!(out, "Scope:      {} ({})", s.id, s.kind);
+    let _ = writeln!(out, "Scope:      {} ({})", p.cyan(&s.id), s.kind);
+    if !view.root.is_empty() {
+        let _ = writeln!(out, "Root:       {}", p.dim(&view.root));
+    }
     let _ = writeln!(
         out,
-        "Location:   {}:{}-{}",
-        s.span.file, s.span.start_line, s.span.end_line
+        "Location:   {}",
+        p.dim(&format!(
+            "{}:{}-{}",
+            s.span.file, s.span.start_line, s.span.end_line
+        ))
     );
     let decl_str = s
         .declared_hash
@@ -57,15 +130,15 @@ pub fn format_inspect(view: &InspectView) -> String {
         .map(|d| d.raw.as_str())
         .unwrap_or("<missing>");
     let status = if view.hash_valid {
-        "VALID"
+        p.green("[VALID]")
     } else {
-        "MISMATCH/MISSING"
+        p.red("[MISMATCH/MISSING]")
     };
     let _ = writeln!(out, "Computed:   {}", s.computed_hash);
-    let _ = writeln!(out, "Declared:   {decl_str} [{status}]");
+    let _ = writeln!(out, "Declared:   {decl_str} {status}");
 
-    if let Some(p) = &s.parent {
-        let _ = writeln!(out, "Parent:     {p}");
+    if let Some(parent) = &s.parent {
+        let _ = writeln!(out, "Parent:     {parent}");
     }
     if !s.children.is_empty() {
         let _ = writeln!(out, "Children:   {}", s.children.join(", "));
@@ -89,7 +162,7 @@ pub fn format_inspect(view: &InspectView) -> String {
         let _ = writeln!(out, "SCC Cycle:  [{}]", view.scc_cycle_peers.join(" <-> "));
     }
 
-    let _ = writeln!(out, "\nIntent:");
+    let _ = writeln!(out, "\n{}:", p.bold("Intent"));
     if s.intent.trim().is_empty() {
         let _ = writeln!(out, "  <empty>");
     } else {
@@ -101,13 +174,23 @@ pub fn format_inspect(view: &InspectView) -> String {
     if !view.outgoing_dependencies.is_empty() {
         let _ = writeln!(
             out,
-            "\nDirect Dependencies ({}):",
+            "\n{} ({}):",
+            p.bold("Direct Dependencies"),
             view.outgoing_dependencies.len()
         );
         for dep in &view.outgoing_dependencies {
-            let state = if dep.stale { "STALE" } else { "OK" };
+            let state = if dep.stale {
+                p.red("[STALE]")
+            } else {
+                p.green("[OK]")
+            };
             let ver = dep.declared_version.as_deref().unwrap_or("<missing>");
-            let _ = writeln!(out, "  -> {} [{state}] ({ver}) at {}", dep.to, dep.location);
+            let _ = writeln!(
+                out,
+                "  -> {} {state} ({ver}) at {}",
+                p.cyan(&dep.to),
+                p.dim(&dep.location)
+            );
             if !dep.intent.is_empty() {
                 let _ = writeln!(out, "     reason: {}", dep.intent.replace('\n', " "));
             }
@@ -115,9 +198,18 @@ pub fn format_inspect(view: &InspectView) -> String {
     }
 
     if !view.incoming_references.is_empty() {
-        let _ = writeln!(out, "\nReferenced By ({}):", view.incoming_references.len());
+        let _ = writeln!(
+            out,
+            "\n{} ({}):",
+            p.bold("Referenced By"),
+            view.incoming_references.len()
+        );
         for inc in &view.incoming_references {
-            let state = if inc.stale { "STALE" } else { "OK" };
+            let state = if inc.stale {
+                p.red("[STALE]")
+            } else {
+                p.green("[OK]")
+            };
             let rel = match inc.kind {
                 RelationKind::Implements => "implements",
                 RelationKind::Depends => "calls",
@@ -126,8 +218,9 @@ pub fn format_inspect(view: &InspectView) -> String {
             let ver = inc.declared_version.as_deref().unwrap_or("<none>");
             let _ = writeln!(
                 out,
-                "  <- {} ({rel}) [{state}] ({ver}) at {}",
-                inc.from, inc.location
+                "  <- {} ({rel}) {state} ({ver}) at {}",
+                p.cyan(&inc.from),
+                p.dim(&inc.location)
             );
             if !inc.intent.is_empty() {
                 let _ = writeln!(out, "     reason: {}", inc.intent.replace('\n', " "));
@@ -139,6 +232,10 @@ pub fn format_inspect(view: &InspectView) -> String {
 }
 
 pub fn format_context(view: &ContextView, markdown: bool) -> String {
+    format_context_styled(view, markdown, Painter::new(false))
+}
+
+pub fn format_context_styled(view: &ContextView, markdown: bool, p: Painter) -> String {
     let mut out = String::new();
     let mode_label = if view.reverse {
         "reverse (upward impact & design)"
@@ -153,27 +250,41 @@ pub fn format_context(view: &ContextView, markdown: bool) -> String {
             "# Context: `{}` ({}, max_depth={})",
             focus_label, mode_label, view.max_depth
         );
+        if !view.root.is_empty() {
+            let _ = writeln!(out, "- **Root**: `{}`", view.root);
+        }
     } else {
         let _ = writeln!(
             out,
             "=== Context: {} | mode: {} | depth: {} | ~{} tokens ===",
-            focus_label, mode_label, view.max_depth, view.estimated_tokens
+            p.bold(focus_label),
+            mode_label,
+            view.max_depth,
+            view.estimated_tokens
         );
+        if !view.root.is_empty() {
+            let _ = writeln!(out, "{} {}", p.dim("Root:"), view.root);
+        }
     }
 
     for item in &view.items {
         let validity = if item.hash_valid {
-            ""
+            String::new()
         } else {
-            " [HASH-UNSYNCED]"
+            format!(" {}", p.red("[HASH-UNSYNCED]"))
         };
         let _ = writeln!(
             out,
             "\n[d={}] {} ({}) @ {} | {}{}",
-            item.depth, item.id, item.kind, item.location, item.hash, validity
+            item.depth,
+            p.cyan(&item.id),
+            item.kind,
+            p.dim(&item.location),
+            p.dim(&item.hash),
+            validity
         );
-        if let Some(p) = &item.parent {
-            let _ = writeln!(out, "  parent: {p}");
+        if let Some(parent) = &item.parent {
+            let _ = writeln!(out, "  parent: {parent}");
         }
         if !item.implements.is_empty() {
             let _ = writeln!(out, "  implements: {}", item.implements.join(", "));
@@ -190,19 +301,35 @@ pub fn format_context(view: &ContextView, markdown: bool) -> String {
             }
         }
         if !view.reverse && !item.outgoing_calls.is_empty() {
+            let mut simple_default_peers = Vec::new();
             for c in &item.outgoing_calls {
-                let st = if c.stale { " [STALE]" } else { "" };
-                let reason = if c.intent.is_empty() {
-                    "default".to_string()
+                if c.intent.is_empty() && !c.stale {
+                    simple_default_peers.push(c.peer.as_str());
                 } else {
-                    c.intent.replace('\n', " ")
-                };
-                let _ = writeln!(out, "  -> {}{} ({})", c.peer, st, reason);
+                    let st = if c.stale {
+                        format!(" {}", p.red("[STALE]"))
+                    } else {
+                        String::new()
+                    };
+                    let reason = if c.intent.is_empty() {
+                        "default".to_string()
+                    } else {
+                        c.intent.replace('\n', " ")
+                    };
+                    let _ = writeln!(out, "  -> {}{} ({})", c.peer, st, reason);
+                }
+            }
+            if !simple_default_peers.is_empty() {
+                let _ = writeln!(out, "  -> calls: {}", simple_default_peers.join(", "));
             }
         }
         if view.reverse && !item.incoming_callers.is_empty() {
             for c in &item.incoming_callers {
-                let st = if c.stale { " [STALE]" } else { "" };
+                let st = if c.stale {
+                    format!(" {}", p.red("[STALE]"))
+                } else {
+                    String::new()
+                };
                 let reason = if c.intent.is_empty() {
                     "default".to_string()
                 } else {
@@ -223,7 +350,7 @@ pub fn format_context(view: &ContextView, markdown: bool) -> String {
     if view.omitted_scopes > 0 {
         let _ = writeln!(
             out,
-            "\n... (+{} scope(s) omitted to stay within token budget)",
+            "\n... (+{} scope(s) omitted to stay within token budget; run `mela context <scope>` or `mela search \"<term1|term2>\"` to drill down)",
             view.omitted_scopes
         );
     }
@@ -232,11 +359,15 @@ pub fn format_context(view: &ContextView, markdown: bool) -> String {
 }
 
 pub fn format_graph_text(graph: &GraphData) -> String {
+    format_graph_text_styled(graph, Painter::new(false))
+}
+
+pub fn format_graph_text_styled(graph: &GraphData, p: Painter) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
         "Project Graph: {} ({} node(s), {} edge(s), max_depth={})",
-        graph.project_name,
+        p.bold(&graph.project_name),
         graph.nodes.len(),
         graph.edges.len(),
         graph.max_depth
@@ -278,6 +409,7 @@ pub fn format_graph_text(graph: &GraphData) -> String {
             &mut active_path,
             &mut expanded_globally,
             0,
+            p,
             &mut out,
         );
     }
@@ -285,7 +417,12 @@ pub fn format_graph_text(graph: &GraphData) -> String {
     if !graph.scc_groups.is_empty() {
         let _ = writeln!(out, "\nStrongly Connected Components (Cycles):");
         for scc in &graph.scc_groups {
-            let _ = writeln!(out, "  [SCC #{}] {}", scc.id, scc.members.join(" <-> "));
+            let _ = writeln!(
+                out,
+                "  {} {}",
+                p.yellow(&format!("[SCC #{}]", scc.id)),
+                scc.members.join(" <-> ")
+            );
         }
     }
 
@@ -303,6 +440,7 @@ fn render_tree_node(
     active_path: &mut BTreeSet<String>,
     expanded_globally: &mut BTreeSet<String>,
     depth: usize,
+    p: Painter,
     out: &mut String,
 ) {
     let connector = if depth == 0 {
@@ -314,8 +452,8 @@ fn render_tree_node(
     };
 
     let via_str = match via_edge {
-        Some((rel, true)) => format!("{rel}:STALE -> "),
-        Some((rel, false)) => format!("{rel} -> "),
+        Some((rel, true)) => format!("{} -> ", p.red(&format!("{rel}:STALE"))),
+        Some((rel, false)) => format!("{} -> ", p.dim(rel)),
         None => String::new(),
     };
 
@@ -326,20 +464,30 @@ fn render_tree_node(
 
     let scc_tag = node
         .scc_id
-        .map(|id| format!(" [SCC#{id}]"))
+        .map(|id| format!(" {}", p.yellow(&format!("[SCC#{id}]"))))
         .unwrap_or_default();
     let hash_short = node.computed_hash.as_deref().unwrap_or("-");
     let status_tag = match node.hash_status.as_str() {
-        "modified" => " [MODIFIED]",
-        "missing" => " [NO-HASH]",
-        _ => "",
+        "modified" => format!(" {}", p.red("[MODIFIED]")),
+        "missing" => format!(" {}", p.red("[NO-HASH]")),
+        _ => String::new(),
+    };
+
+    let styled_id = if node.is_external {
+        p.dim(&node.id)
+    } else {
+        p.cyan(&node.id)
     };
 
     if active_path.contains(node_id) {
         let _ = writeln!(
             out,
             "{prefix}{connector}{via_str}{} ({}) {}{}{} ↺ [cycle]",
-            node.id, node.kind, hash_short, status_tag, scc_tag
+            styled_id,
+            node.kind,
+            p.dim(hash_short),
+            status_tag,
+            scc_tag
         );
         return;
     }
@@ -347,8 +495,13 @@ fn render_tree_node(
     if expanded_globally.contains(node_id) && depth > 0 {
         let _ = writeln!(
             out,
-            "{prefix}{connector}{via_str}{} ({}) {}{}{} [see above]",
-            node.id, node.kind, hash_short, status_tag, scc_tag
+            "{prefix}{connector}{via_str}{} ({}) {}{}{} {}",
+            styled_id,
+            node.kind,
+            p.dim(hash_short),
+            status_tag,
+            scc_tag,
+            p.dim("[see above]")
         );
         return;
     }
@@ -356,7 +509,11 @@ fn render_tree_node(
     let _ = writeln!(
         out,
         "{prefix}{connector}{via_str}{} ({}) {}{}{}",
-        node.id, node.kind, hash_short, status_tag, scc_tag
+        styled_id,
+        node.kind,
+        p.dim(hash_short),
+        status_tag,
+        scc_tag
     );
 
     if depth >= graph.max_depth {
@@ -366,7 +523,6 @@ fn render_tree_node(
     expanded_globally.insert(node_id.to_string());
     active_path.insert(node_id.to_string());
 
-    // Collect children edges in logical top-down order: Contains, Realized-by (Implements), Depends
     let mut children_edges: Vec<(&str, &str, bool)> = Vec::new();
     for e in &graph.edges {
         match e.kind {
@@ -374,7 +530,20 @@ fn render_tree_node(
                 children_edges.push((&e.to, "contains", e.stale));
             }
             RelationKind::Implements if e.to == node_id => {
-                children_edges.push((&e.from, "realized-by", e.stale));
+                // Skip redundant `realized-by` on a child scope if its parent already implements `node_id`
+                let parent_also_implements = node_map
+                    .get(e.from.as_str())
+                    .and_then(|child| child.parent.as_deref())
+                    .is_some_and(|parent_id| {
+                        graph.edges.iter().any(|pe| {
+                            pe.kind == RelationKind::Implements
+                                && pe.from == parent_id
+                                && pe.to == node_id
+                        })
+                    });
+                if !parent_also_implements {
+                    children_edges.push((&e.from, "realized-by", e.stale));
+                }
             }
             RelationKind::Depends if e.from == node_id => {
                 children_edges.push((&e.to, "calls", e.stale));
@@ -403,6 +572,7 @@ fn render_tree_node(
             active_path,
             expanded_globally,
             depth + 1,
+            p,
             out,
         );
     }

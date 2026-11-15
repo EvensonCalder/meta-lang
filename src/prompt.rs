@@ -5,6 +5,8 @@ use anyhow::Result;
 
 use crate::config::{AdapterMode, MelaConfig};
 
+pub const BOOTSTRAP_FILE: &str = "bootstrap.md";
+
 pub fn render_prompt(cfg: &MelaConfig, bin_name: &str) -> String {
     let lang = cfg.intent.language.trim().to_ascii_lowercase();
     if lang.starts_with("zh") {
@@ -14,14 +16,29 @@ pub fn render_prompt(cfg: &MelaConfig, bin_name: &str) -> String {
     }
 }
 
+pub fn render_bootstrap_prompt(cfg: &MelaConfig, bin_name: &str) -> String {
+    let lang = cfg.intent.language.trim().to_ascii_lowercase();
+    if lang.starts_with("zh") {
+        render_bootstrap_zh(cfg, bin_name)
+    } else {
+        render_bootstrap_en(cfg, bin_name)
+    }
+}
+
 fn render_prompt_en(cfg: &MelaConfig, bin_name: &str) -> String {
+    let pfx = if cfg.annotation.tag_prefix.is_empty() {
+        "@"
+    } else {
+        cfg.annotation.tag_prefix.as_str()
+    };
+
     let scope_mode_note = match cfg.language.mode {
-        AdapterMode::Zero => {
-            "This project runs in `zero` (language-agnostic) mode: prefer explicit wrapped boundaries (`@scope.begin <id> ... @scope.end`) or whole-file scopes (`@scope.file <id>`)."
-        }
-        AdapterMode::Auto => {
-            "Language adapters are enabled: you may use either concise header-attached `@scope <id>` directly above declarations (functions, structs, classes, modules) or explicit `@scope.begin <id> ... @scope.end` blocks."
-        }
+        AdapterMode::Zero => format!(
+            "This project runs in `zero` (language-agnostic) mode: prefer explicit `{pfx}scope.begin <id> ... {pfx}scope.end` blocks or whole-file `{pfx}scope.file <id>`."
+        ),
+        AdapterMode::Auto => format!(
+            "Language adapters are enabled: prefer concise header `{pfx}scope <id>` directly above declarations (functions, structs, classes, modules), or `{pfx}scope.begin <id> ... {pfx}scope.end` for arbitrary code regions."
+        ),
     };
 
     let lang_directive = if cfg.intent.language.eq_ignore_ascii_case("en")
@@ -87,68 +104,70 @@ This project uses `{bin}` to maintain structured design intent (`Intent`) and de
 
 ## 1. Division of Responsibilities
 
-1. **Scope**: Declare a `Scope` with meaningful `Intent` on modules, key types, functions, implementation regions, and high-level specs.
+1. **Scope**: Declare a `Scope` with meaningful `Intent` on key modules, types, functions, implementation regions, and high-level specs.
    - {scope_mode_note}
    - **Scope Hashes are computed automatically via `{bin} hash --write`**. Never compute SHA-256 hashes manually.
-2. **Reference**: Declare a `@ref` whenever calling or depending on another `Scope` or tracked external package (and `@implements` when realizing a higher-level spec/design scope).
-   - **Reference Hashes MUST be explicitly written and updated by you (the AI)**. `{bin}` never auto-rewrites Reference Hashes.
-   - Before writing or updating a Reference Hash, ensure you understand the target's contract and any upstream changes. If the target is already in your context window, update the Reference directly without re-reading files unnecessarily.
+2. **Reference**: Declare `{pfx}ref` whenever calling or depending on another `Scope` or tracked external package (and `{pfx}implements` when realizing a higher-level spec/design scope).
+   - **Reference Hashes MUST be explicitly written and updated by you (the AI)**. `{bin}` never silently overwrites Reference Hashes.
+   - Before writing or updating a Reference Hash, confirm you understand the target's contract and any upstream changes. If the target is already in your context window, update the Reference directly without re-reading files.
+   - Partial adoption is supported: paths in `.melaignore` (or `[project] exclude`) and items marked `{pfx}scope.ignore` / `{pfx}scope.ignore-file` are intentionally untracked.
 
 ## 2. Annotation Syntax
 
 ### 2.1 Declaring a Scope
 ```python
-# @scope.begin auth.verify_token kind=fn
-# @hash sha256:<generated>
-# @implements spec.auth sha256:<spec_hash>
-# Purpose:
-#   Verify the bearer token submitted by a caller and extract validated claims.
-# Design:
-#   Centralizes signature and expiry checks so route handlers stay free of auth details.
-# Correctness:
-#   Validates HMAC-SHA256 signature and `exp` timestamp; rejects malformed or expired tokens.
-def verify_token(token: str) -> dict:
+# {pfx}scope auth.verify_token
+# {pfx}hash sha256:<generated>
+# {pfx}implements spec.auth sha256:<spec_hash>
+# {pfx}ref default pyjwt@2.9.0
+# Verify bearer token HMAC-SHA256 signature and `exp` claim; reject malformed or expired tokens.
+def verify_token(token: str, secret: str) -> str:
     ...
-# @scope.end auth.verify_token
 ```
-- Header shorthand (with language adapters): `# @scope auth.verify_token` directly above `def`/`fn`/`struct`/`class`.
-- High-level Markdown specs (`DESIGN.md`, `SPEC.md`): wrap sections in `<!-- @scope.begin spec.auth kind=spec --> ... <!-- @scope.end -->`.
+- Explicit wrapped block (any language): `{pfx}scope.begin <id> [kind=<k>] ... {pfx}scope.end [<id>]`.
+- High-level Markdown specs (`DESIGN.md`, `SPEC.md`): wrap sections in `<!-- {pfx}scope.begin spec.auth kind=spec --> ... <!-- {pfx}scope.end -->`.
+- Place `{pfx}implements` on the top-level realizing class/module/entry function rather than repeating it on every child method inside the same class.
 
-### 2.2 Declaring a Reference
-- **With explicit rationale**:
+### 2.2 Declaring References (Low Visual Clutter)
+You can place `{pfx}ref` either **grouped in the Scope header** (ideal when a function has several dependencies and you want an uncluttered body) or **at the call site**:
+- **Single-line with rationale**:
   ```python
-  # @ref auth.verify_token sha256:<target_hash>
-  # Authenticate caller identity before reading private profile data.
+  # {pfx}ref auth.verify_token sha256:<target_hash> : Authenticate caller before reading private profile
   claims = verify_token(token)
   ```
-  (Or multi-line wrapped `# @ref.begin <target> <hash> ... # @ref.end`.)
-- **`default` shorthand** (when the call reason is self-evident; hash is still mandatory):
+- **Multi-line block or wrapped `{pfx}ref.begin ... {pfx}ref.end`**:
   ```python
-  # @ref default auth.verify_token sha256:<target_hash>
+  # {pfx}ref auth.verify_token sha256:<target_hash>
+  # Authenticate caller before reading private profile.
   claims = verify_token(token)
   ```
-- **External dependency**:
+- **`default` shorthand** (when call purpose is self-evident; hash is still mandatory):
   ```python
-  # @ref default pyjwt@2.9.0
+  # {pfx}ref default storage.load_profile sha256:<target_hash>
   ```
+- **External dependency**: `# {pfx}ref default pyjwt@2.9.0`
 
 ## 3. Intent Quality Guidelines
 
 - {lang_directive}
-- **High signal, zero filler**: Explain *what* responsibility the unit owns, *why* a design/abstraction/algorithm was chosen, and non-obvious invariants, assumptions, security properties, or performance trade-offs.
-- **Do not restate syntax**: Never repeat obvious facts already visible from function signatures or line-by-line code. Prefer `@ref default` when a call's purpose is obvious.{required_sections}{max_lines}{focus}{extra}
+- **High signal, zero filler**: Explain *what* responsibility the unit owns, *why* a design/abstraction/algorithm was chosen, and non-obvious invariants, edge cases, security properties, or performance trade-offs.
+- **Never restate syntax**: Do not repeat facts obvious from the function signature or code lines. Prefer `{pfx}ref default` when a call's purpose is obvious.{required_sections}{max_lines}{focus}{extra}
 ## 4. Standard CLI Workflow
 
-1. **Explore & Understand**: Run `{bin} context --depth 2` or `{bin} graph` to grasp project architecture before broad file reads. Drill down with `{bin} inspect <scope>`, `{bin} context <scope> --depth 3`, or `{bin} context <scope> --reverse`.
-2. **Create Code**: Write implementation + Scope Intent + `@ref` annotations -> run `{bin} hash --write` to populate new Scope hashes -> run `{bin} check`.
+1. **Explore Surgically (Save Tokens)**:
+   - Run `{bin} context --depth 2` (architecture overview) or `{bin} search <keyword>` (find relevant Scopes by ID, file, or Intent) BEFORE broad `grep` or full-file reads.
+   - `{bin} context` and `{bin} search` report exact `file:start_line-end_line` spans: read only those targeted line ranges (`StartLine`..`EndLine`) instead of loading entire large files!
+   - Drill into callers/impact with `{bin} context <scope> --reverse` or `{bin} inspect <s1> [<s2>...]`.
+2. **Create Code**: Write implementation + Scope Intent + `{pfx}ref` -> run `{bin} hash --write` -> fill in any newly created target hashes -> run `{bin} check`.
 3. **Modify Existing Code**:
    - Edit code and update Scope Intent if behavior, design, or invariants changed.
-   - Run `{bin} hash --write` to refresh the modified Scope's hash and inspect affected callers.
-   - Locate callers (via `{bin} context <scope> --reverse` or search), verify call correctness and call Intent, and update each caller's Reference Hash.
-   - Run `{bin} check` (or `{bin} check --format json`) until zero errors remain.
+   - Run `{bin} hash --write` to refresh the modified Scope's hash and view affected callers.
+   - Inspect affected callers (`{bin} context <scope> --reverse` if not already in context), verify call correctness and call Intent, and update each caller's Reference Hash.
+   - Run `{bin} check` until zero errors remain.
 "#,
         project_name = cfg.project.name,
         bin = bin_name,
+        pfx = pfx,
         scope_mode_note = scope_mode_note,
         lang_directive = lang_directive,
         required_sections = required_sections,
@@ -158,90 +177,135 @@ def verify_token(token: str) -> dict:
     )
 }
 
+fn render_bootstrap_en(cfg: &MelaConfig, bin_name: &str) -> String {
+    let pfx = if cfg.annotation.tag_prefix.is_empty() {
+        "@"
+    } else {
+        cfg.annotation.tag_prefix.as_str()
+    };
+
+    format!(
+        r#"# Meta-lang Bootstrap & Incremental Onboarding Guide ({project_name})
+
+Use this guide when introducing `{bin}` into an **existing (brownfield) repository** or expanding `{bin}` coverage incrementally—without needing to annotate every file at once.
+
+## Core Principle: Selective, Leaf-First Adoption
+
+**Do NOT blindly annotate every trivial helper, test, migration, or generated file.** Partial adoption is a first-class workflow in `{bin}`: unannotated legacy modules coexist cleanly alongside governed Scopes.
+
+## Step-by-Step Migration Workflow
+
+### Step 1: Initialize & Define Ignore Boundaries
+1. If `.mela/` is not initialized yet, initialize with ignore patterns in one command, e.g.:
+   `{bin} init --ignore tests/ --ignore docs/ --ignore vendor/`
+2. Run `{bin} status --untracked` to view scanned files and candidate public symbols across the repository.
+3. Refine `.melaignore` (gitignore syntax) if additional legacy/generated directories exist, or use `# {pfx}scope.ignore-file` / `# {pfx}scope.ignore` for single-file or single-function exemptions. Keep `[scope] require_fn_scope = "none"` during incremental adoption.
+
+### Step 2: Anchor High-Level Architecture First (Top-Down)
+1. Read the core entry points and domain modules to understand the *actual* architecture, invariants, and boundaries.
+2. Create or annotate a concise `DESIGN.md` (using `<!-- {pfx}scope.begin spec.<area> kind=spec --> ... <!-- {pfx}scope.end -->`) or module-level `{pfx}scope.file` headers capturing key architectural contracts and invariants.
+3. Run `{bin} hash --write` so high-level Spec hashes are generated immediately.
+
+### Step 3: Annotate Leaf Scopes Before Callers (Single-Pass Hashing)
+To avoid editing files twice with placeholder hashes, annotate in **bottom-up dependency order**:
+1. **Leaf / Domain / Storage / Utility Scopes first**:
+   - Add `{pfx}scope <module>.<name>`, `{pfx}implements spec.<area> <spec_hash>` (where applicable), external `{pfx}ref default <pkg>@<ver>`, and concise, high-signal `Intent` (documenting *why*, hidden assumptions, invariants, or existing technical debt).
+   - Run `{bin} hash --write` to compute and write all leaf Scope hashes.
+2. **Service / Controller / Entry-Point Callers next**:
+   - Add `{pfx}scope` + `Intent` and reference the leaf Scope hashes obtained above using `{pfx}ref <target> <hash> : <reason>` or `{pfx}ref default <target> <hash>` (grouped cleanly in the Scope header or at call sites).
+   - Run `{bin} hash --write` to populate caller Scope hashes.
+
+### Step 4: Verify & Handoff
+1. Run `{bin} check` and resolve any missing/mismatched hashes or unreferenced cross-scope calls.
+2. Run `{bin} context --depth 2` and `{bin} graph` to review the resulting architecture graph for clarity and accuracy.
+3. Once initial onboarding is complete, follow `.mela/prompt.md` (`{bin} prompt`) for ongoing development.
+"#,
+        project_name = cfg.project.name,
+        bin = bin_name,
+        pfx = pfx,
+    )
+}
+
 fn render_prompt_zh(cfg: &MelaConfig, bin_name: &str) -> String {
-    let scope_mode_note = match cfg.language.mode {
-        AdapterMode::Zero => {
-            "当前项目运行在 `zero`（语言无关）模式，请优先使用显式包裹标记 `@scope.begin <id> ... @scope.end` 或文件级 `@scope.file <id>`。"
-        }
-        AdapterMode::Auto => {
-            "当前项目启用语言适配器辅助识别，支持头部注释 `@scope <id>`（自动绑定紧随其后的函数/类型声明）及显式包裹 `@scope.begin <id> ... @scope.end`。"
-        }
-    };
-
-    let focus = if cfg.prompt.focus_areas.is_empty() {
-        String::new()
+    let pfx = if cfg.annotation.tag_prefix.is_empty() {
+        "@"
     } else {
-        let items = cfg
-            .prompt
-            .focus_areas
-            .iter()
-            .map(|f| format!("- {f}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!("\n### 本项目重点关注项\n{items}\n")
-    };
-
-    let required_sections = if cfg.intent.required_sections.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\n- Scope Intent 必须包含以下小节标签：{}\n",
-            cfg.intent.required_sections.join("、")
-        )
-    };
-
-    let extra = if cfg.prompt.extra_rules.is_empty() {
-        String::new()
-    } else {
-        let items = cfg
-            .prompt
-            .extra_rules
-            .iter()
-            .map(|r| format!("- {r}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!("\n### 项目自定义约束\n{items}\n")
+        cfg.annotation.tag_prefix.as_str()
     };
 
     format!(
         r#"# Meta-lang AI 协作与注释规范（{project_name}）
 
-本项目使用 `{bin}` 管理代码设计意图（Intent）与局部依赖版本（Hash）。
+本项目使用 `{bin}` 管理代码设计意图（`Intent`）与局部依赖版本（`Hash`）。
 
 ## 1. 核心职责划分
 
-1. **Scope（管辖域）**：对模块、核心数据结构、函数或高层 Spec 建立管辖域并编写 Intent。
-   - {scope_mode_note}
-   - **Scope Hash 由 `{bin} hash --write` 自动生成与更新**，无需手工计算。
-2. **Reference（引用）**：在调用其他 Scope 或关键外部依赖时声明 `@ref`（或高层设计关联 `@implements`）。
-   - **Reference Hash 必须由 AI 显式填写与维护**（工具绝不静默刷新 Reference Hash）。
-   - 若目标已在当前上下文中，可直接更新调用处 Intent 与 Reference Hash，无需重复读取文件。
+1. **Scope（管辖域）**：对高层规范、核心模块、类型和函数建立 Scope 并编写高信息密度 Intent（语言：`{lang}`）。
+   - **Scope Hash 由 `{bin} hash --write` 自动计算与回写**，切勿手算。
+2. **Reference（引用）**：调用其他 Scope 或外部依赖时声明 `{pfx}ref`（实现高层 Spec 时声明 `{pfx}implements`）。
+   - **Reference Hash 必须由 AI 显式填写与更新**（工具绝不静默覆盖）。
+   - 支持单行说明 `{pfx}ref <target> <hash> : <调用理由>`、简写 `{pfx}ref default <target> <hash>`，且可将 `{pfx}ref` 集中写在函数 `{pfx}scope` 头部注释中以保持函数体整洁。
+   - `.melaignore` 中排除的路径及 `{pfx}scope.ignore` / `{pfx}scope.ignore-file` 标记的内容按预期跳过检查。
 
-## 2. 注释语法速览
+## 2. 标准 CLI 工作流
 
-- Scope：`# @scope.begin <id> kind=fn` + `# @hash sha256:<generated>` + Intent 正文 + `# @scope.end`（或头部简写 `# @scope <id>`）。
-- Reference：`# @ref <target> sha256:<hash>` + 调用理由，或简写 `# @ref default <target> sha256:<hash>`，外部依赖 `# @ref default pkg@version`。
-
-## 3. Intent 质量准则
-
-- 请使用中文（`{lang}`）编写简洁、高信息密度的 Intent，说明职责、设计选型理由及关键正确性/安全性约束，不复述源码表面逻辑。{required_sections}{focus}{extra}
-## 4. 标准 CLI 工作流
-
-1. 理解项目：`{bin} context --depth 2`、`{bin} inspect <scope>`、`{bin} context <scope> --reverse`
+1. 理解架构：`{bin} context --depth 2`、`{bin} status`、`{bin} inspect <s1> [<s2>...]`、`{bin} context <scope> --reverse`
 2. 更新自身 Hash：`{bin} hash --write`
-3. 规范校验：`{bin} check`（或 `{bin} check --format json`）
+3. 规范校验：`{bin} check`
 "#,
         project_name = cfg.project.name,
         bin = bin_name,
-        scope_mode_note = scope_mode_note,
+        pfx = pfx,
         lang = cfg.intent.language,
-        required_sections = required_sections,
-        focus = focus,
-        extra = extra,
     )
 }
 
-pub fn load_or_render_prompt(root: &Path, cfg: &MelaConfig, bin_name: &str) -> Result<String> {
+fn render_bootstrap_zh(cfg: &MelaConfig, bin_name: &str) -> String {
+    let pfx = if cfg.annotation.tag_prefix.is_empty() {
+        "@"
+    } else {
+        cfg.annotation.tag_prefix.as_str()
+    };
+
+    format!(
+        r#"# Meta-lang 存量项目接入与渐进式初始化指南（{project_name}）
+
+本指南用于将**已有（未使用 `{bin}` 的）项目**渐进式接入 `{bin}`，无需一次性覆盖全部源码。
+
+## 渐进式初始化四步法
+
+1. **识别结构与划分忽略边界**：
+   - 运行 `{bin} status --untracked` 查看项目文件与未标注符号分布。
+   - 将测试、生成代码、第三方/历史遗留目录写入 `.melaignore` 或 `.mela/config.toml` 的 `exclude` / `include`；单文件或单函数可用 `{pfx}scope.ignore-file` / `{pfx}scope.ignore` 豁免。
+   - 保持 `require_fn_scope = "none"`，使未接入模块与已纳管模块和平共存。
+2. **先建立高层设计锚点（Top-Down）**：
+   - 提炼核心架构契约写入 `DESIGN.md`（`<!-- {pfx}scope.begin spec.xxx kind=spec -->`）并执行 `{bin} hash --write`。
+3. **按“底层叶节点 -> 上层调用方”顺序单次标注（避免二次返工填 Hash）**：
+   - 先为核心底层/存储/工具函数添加 `{pfx}scope` 与 `Intent`，运行 `{bin} hash --write` 获取真实 Hash；
+   - 再为上层业务/接口函数添加 `{pfx}scope` 与 `{pfx}ref <target> <hash> : <理由>`（或 `{pfx}ref default`），运行 `{bin} hash --write`。
+4. **校验与审视架构图**：
+   - 运行 `{bin} check` 直至零错误，并用 `{bin} context --depth 2` 与 `{bin} graph` 审视整体架构清晰度。
+"#,
+        project_name = cfg.project.name,
+        bin = bin_name,
+        pfx = pfx,
+    )
+}
+
+pub fn load_or_render_prompt(
+    root: &Path,
+    cfg: &MelaConfig,
+    bin_name: &str,
+    bootstrap: bool,
+) -> Result<String> {
+    if bootstrap {
+        let boot_path = root.join(".mela").join(BOOTSTRAP_FILE);
+        if boot_path.exists() {
+            return Ok(fs::read_to_string(boot_path)?);
+        }
+        return Ok(render_bootstrap_prompt(cfg, bin_name));
+    }
+
     let custom_path = root.join(&cfg.prompt.file);
     if custom_path.exists() {
         Ok(fs::read_to_string(custom_path)?)

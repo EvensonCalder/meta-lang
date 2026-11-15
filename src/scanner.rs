@@ -13,6 +13,8 @@ pub struct LineSlice<'a> {
 
 #[derive(Debug, Default)]
 pub struct FileScanResult {
+    pub ignore_file: bool,
+    pub ignored_lines: Vec<usize>,
     pub scopes: Vec<Scope>,
     pub references: Vec<Reference>,
     pub diagnostics: Vec<Diagnostic>,
@@ -69,6 +71,7 @@ fn parse_comment_line(
     line: &str,
     line_no: usize,
     is_markdown: bool,
+    tag_prefix: &str,
     in_block_comment: &mut Option<&'static str>,
 ) -> Option<ParsedComment> {
     let trimmed_start = line.trim_start();
@@ -198,13 +201,18 @@ fn parse_comment_line(
         });
     }
 
-    // Trailing inline comment on a code line (only if it contains `@`)
-    if line.contains('@')
+    // Trailing inline comment on a code line (only if it contains `tag_prefix`)
+    let pfx = if tag_prefix.is_empty() {
+        "@"
+    } else {
+        tag_prefix
+    };
+    if line.contains(pfx)
         && let Some((marker, idx)) = find_trailing_comment_start(line)
     {
         let rest = &line[idx + marker.len()..];
         let body = rest.trim();
-        if body.starts_with('@') {
+        if body.starts_with(pfx) {
             return Some(ParsedComment {
                 prefix: marker.to_string(),
                 suffix: String::new(),
@@ -278,6 +286,45 @@ struct OpenRef {
 }
 
 pub fn scan_file(rel_path: &str, source: &str) -> FileScanResult {
+    let is_markdown = rel_path.ends_with(".md") || rel_path.ends_with(".markdown");
+    let ranges = if is_markdown {
+        crate::adapter::zero::extract_markdown_fence_ranges(source)
+    } else {
+        crate::adapter::zero::extract_zero_multiline_string_ranges(source)
+    };
+    scan_file_with_options(rel_path, source, &ranges, "@")
+}
+
+pub fn byte_is_masked(
+    byte_pos: usize,
+    literal_ranges: &[(usize, usize)],
+    inclusive_start: bool,
+) -> bool {
+    literal_ranges.iter().any(|&(s, e)| {
+        if inclusive_start {
+            byte_pos >= s && byte_pos < e
+        } else {
+            byte_pos > s && byte_pos < e
+        }
+    })
+}
+
+fn normalize_tag_prefix<'a>(trimmed: &'a str, tag_prefix: &str) -> std::borrow::Cow<'a, str> {
+    if tag_prefix == "@" || tag_prefix.is_empty() {
+        std::borrow::Cow::Borrowed(trimmed)
+    } else if let Some(rest) = trimmed.strip_prefix(tag_prefix) {
+        std::borrow::Cow::Owned(format!("@{rest}"))
+    } else {
+        std::borrow::Cow::Borrowed(trimmed)
+    }
+}
+
+pub fn scan_file_with_options(
+    rel_path: &str,
+    source: &str,
+    literal_ranges: &[(usize, usize)],
+    tag_prefix: &str,
+) -> FileScanResult {
     let lines = split_lines_with_offsets(source);
     let mut result = FileScanResult::default();
     let is_markdown = rel_path.ends_with(".md") || rel_path.ends_with(".markdown");
@@ -291,15 +338,24 @@ pub fn scan_file(rel_path: &str, source: &str) -> FileScanResult {
     let mut pending_leading_ref: Option<OpenRef> = None;
 
     for slice in &lines {
-        let parsed_comment = parse_comment_line(
-            slice.text,
-            slice.line_no,
-            is_markdown,
-            &mut in_block_comment,
-        );
+        // Skip lines starting strictly inside a multiline string literal or Markdown fenced code block
+        let parsed_comment = if in_block_comment.is_none()
+            && byte_is_masked(slice.start_byte, literal_ranges, is_markdown)
+        {
+            None
+        } else {
+            parse_comment_line(
+                slice.text,
+                slice.line_no,
+                is_markdown,
+                tag_prefix,
+                &mut in_block_comment,
+            )
+        };
 
         if let Some(comment) = parsed_comment {
-            let trimmed = comment.body.trim();
+            let normalized_cow = normalize_tag_prefix(comment.body.trim(), tag_prefix);
+            let trimmed = normalized_cow.as_ref();
 
             // 1. Handle inline `@ref` on a code line: first close any header/leading states on this code line
             if comment.is_inline_after_code {
@@ -439,6 +495,20 @@ pub fn scan_file(rel_path: &str, source: &str) -> FileScanResult {
                 continue;
             }
 
+            if let Some(rest) = trimmed.strip_prefix("@scope.ignore-file")
+                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            {
+                result.ignore_file = true;
+                return result;
+            }
+
+            if let Some(rest) = trimmed.strip_prefix("@scope.ignore")
+                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            {
+                result.ignored_lines.push(slice.line_no);
+                continue;
+            }
+
             if let Some(directive_rest) = trimmed.strip_prefix("@scope")
                 && (directive_rest.is_empty() || directive_rest.starts_with(char::is_whitespace))
             {
@@ -533,12 +603,31 @@ pub fn scan_file(rel_path: &str, source: &str) -> FileScanResult {
                 && (directive_rest.is_empty() || directive_rest.starts_with(char::is_whitespace))
             {
                 flush_pending_leading_ref(&mut pending_leading_ref, &mut result.references);
-                mark_all_scope_headers_closed(
+
+                // If inside an active `@scope` header, keep the scope header open so grouped
+                // header `@ref` declarations can coexist cleanly with Scope Intent & `@hash`!
+                if let Some(active) = active_header_scope_mut(
                     &mut pending_header_scope,
                     &mut explicit_stack,
                     &mut file_scopes,
-                    &mut result.scopes,
-                );
+                ) {
+                    active.scope.header_end_line = slice.line_no;
+                    if active.scope.boundary_style == BoundaryStyle::HeaderAttached {
+                        active.scope.span.end_line = slice.line_no;
+                        active.scope.span.end_byte = slice.end_byte;
+                    }
+                    let scope_id = active.scope.id.clone();
+                    if let Some(r) = parse_ref_directive(
+                        directive_rest.trim(),
+                        RefStyle::LeadingBlock,
+                        rel_path,
+                        slice,
+                        Some(scope_id),
+                    ) {
+                        result.references.push(r);
+                    }
+                    continue;
+                }
 
                 let enclosing = current_enclosing_scope(&explicit_stack, &file_scopes);
                 if let Some(r) = parse_ref_directive(
@@ -548,20 +637,12 @@ pub fn scan_file(rel_path: &str, source: &str) -> FileScanResult {
                     slice,
                     enclosing,
                 ) {
-                    if r.is_default {
-                        // Still allow attaching end_line to the next code line
-                        pending_leading_ref = Some(OpenRef {
-                            reference: r,
-                            intent_lines: Vec::new(),
-                            awaiting_code_line: true,
-                        });
-                    } else {
-                        pending_leading_ref = Some(OpenRef {
-                            reference: r,
-                            intent_lines: Vec::new(),
-                            awaiting_code_line: false,
-                        });
-                    }
+                    let has_inline_intent = r.is_default || !r.intent.is_empty();
+                    pending_leading_ref = Some(OpenRef {
+                        reference: r,
+                        intent_lines: Vec::new(),
+                        awaiting_code_line: has_inline_intent,
+                    });
                 }
                 continue;
             }
@@ -829,18 +910,49 @@ fn parse_ref_directive(
     slice: &LineSlice<'_>,
     source_scope: Option<String>,
 ) -> Option<Reference> {
-    let mut tokens = rest.split_whitespace().peekable();
+    let mut remainder = rest.trim_start();
     let mut is_default = false;
-    if tokens.peek().copied() == Some("default") {
+    if let Some(after_def) = remainder.strip_prefix("default")
+        && after_def.starts_with(char::is_whitespace)
+    {
         is_default = true;
-        tokens.next();
+        remainder = after_def.trim_start();
     }
 
-    let raw_target = tokens.next()?;
-    let next_token = tokens.next();
+    let (raw_target, after_target) = split_first_token(remainder)?;
+    let after_target = after_target.trim_start();
+
+    // Check if `raw_target` already embeds `@version` (external dependency)
+    let target_embeds_ver = {
+        let rem = raw_target
+            .split_once(':')
+            .filter(|(p, _)| {
+                matches!(
+                    *p,
+                    "ext" | "cargo" | "crate" | "pypi" | "pip" | "npm" | "go" | "pkg"
+                )
+            })
+            .map(|(_, r)| r)
+            .unwrap_or(raw_target);
+        rem.rsplit_once('@')
+            .is_some_and(|(pkg, ver)| !pkg.is_empty() && !ver.is_empty())
+    };
+
+    let (version_tok, tail_for_intent) = if target_embeds_ver {
+        (None, after_target)
+    } else if let Some((tok, rest_tail)) = split_first_token(after_target) {
+        if matches!(tok, ":" | "-" | "--" | "—" | "|") || tok.starts_with(':') {
+            (None, after_target)
+        } else {
+            (Some(tok), rest_tail.trim_start())
+        }
+    } else {
+        (None, "")
+    };
 
     let (target, declared_version, is_external, ecosystem) =
-        parse_target_and_version(raw_target, next_token);
+        parse_target_and_version(raw_target, version_tok);
+    let inline_intent = parse_inline_intent_tail(tail_for_intent);
 
     Some(Reference {
         source_scope,
@@ -849,7 +961,7 @@ fn parse_ref_directive(
         is_default,
         is_external,
         ecosystem,
-        intent: String::new(),
+        intent: inline_intent,
         style,
         span: Span {
             file: rel_path.to_string(),
@@ -859,6 +971,30 @@ fn parse_ref_directive(
             end_byte: slice.end_byte,
         },
     })
+}
+
+fn split_first_token(s: &str) -> Option<(&str, &str)> {
+    let trimmed = s.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.find(char::is_whitespace) {
+        Some(idx) => Some((&trimmed[..idx], &trimmed[idx..])),
+        None => Some((trimmed, "")),
+    }
+}
+
+fn parse_inline_intent_tail(tail: &str) -> String {
+    let t = tail.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    for sep in [":", "—", "--", "-", "|"] {
+        if let Some(rest) = t.strip_prefix(sep) {
+            return rest.trim().to_string();
+        }
+    }
+    String::new()
 }
 
 pub fn parse_target_and_version(

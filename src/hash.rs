@@ -2,12 +2,22 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{MelaConfig, NestedBoundaryRule};
 use crate::model::Scope;
-use crate::scanner::split_lines_with_offsets;
+use crate::scanner::{byte_is_masked, split_lines_with_offsets};
 
 pub fn normalize_scope_content(
     source: &str,
     scope: &Scope,
     file_scopes: &[Scope],
+    cfg: &MelaConfig,
+) -> String {
+    normalize_scope_content_with_literals(source, scope, file_scopes, &[], cfg)
+}
+
+pub fn normalize_scope_content_with_literals(
+    source: &str,
+    scope: &Scope,
+    file_scopes: &[Scope],
+    literal_ranges: &[(usize, usize)],
     cfg: &MelaConfig,
 ) -> String {
     let clean_source = source.strip_prefix('\u{feff}').unwrap_or(source);
@@ -65,14 +75,28 @@ pub fn normalize_scope_content(
         }
 
         let trimmed_right = l.text.trim_end_matches([' ', '\t']);
+        let is_markdown =
+            scope.span.file.ends_with(".md") || scope.span.file.ends_with(".markdown");
+
+        // Never treat lines strictly inside multiline string literals or Markdown code fences as directives
+        if byte_is_masked(l.start_byte, literal_ranges, is_markdown) {
+            out_lines.push(trimmed_right.to_string());
+            continue;
+        }
+
+        let pfx = if cfg.annotation.tag_prefix.is_empty() {
+            "@"
+        } else {
+            cfg.annotation.tag_prefix.as_str()
+        };
 
         // Rule 1: Omit standalone `@hash` directive lines completely
-        if is_standalone_hash_directive_line(trimmed_right) {
+        if is_standalone_hash_directive_line(trimmed_right, pfx) {
             continue;
         }
 
         // Rule 2 & 3: Strip version/hash tokens from `@ref`, `@ref.begin`, `@implements`
-        let normalized_line = normalize_reference_directive_in_line(trimmed_right);
+        let normalized_line = normalize_reference_directive_in_line(trimmed_right, pfx);
         out_lines.push(normalized_line);
     }
 
@@ -87,7 +111,18 @@ pub fn compute_scope_hash(
     file_scopes: &[Scope],
     cfg: &MelaConfig,
 ) -> String {
-    let normalized = normalize_scope_content(source, scope, file_scopes, cfg);
+    compute_scope_hash_with_literals(source, scope, file_scopes, &[], cfg)
+}
+
+pub fn compute_scope_hash_with_literals(
+    source: &str,
+    scope: &Scope,
+    file_scopes: &[Scope],
+    literal_ranges: &[(usize, usize)],
+    cfg: &MelaConfig,
+) -> String {
+    let normalized =
+        normalize_scope_content_with_literals(source, scope, file_scopes, literal_ranges, cfg);
     let mut hasher = Sha256::new();
     hasher.update(normalized.as_bytes());
     let full_hex = hex::encode(hasher.finalize());
@@ -95,7 +130,7 @@ pub fn compute_scope_hash(
     format!("sha256:{}", &full_hex[..len])
 }
 
-fn is_standalone_hash_directive_line(line: &str) -> bool {
+fn is_standalone_hash_directive_line(line: &str, tag_prefix: &str) -> bool {
     let t = line.trim();
     let inner = if let Some(rest) = t.strip_prefix("<!--") {
         rest.strip_suffix("-->").unwrap_or(rest).trim()
@@ -121,26 +156,35 @@ fn is_standalone_hash_directive_line(line: &str) -> bool {
         return false;
     };
 
-    if let Some(after) = inner.strip_prefix("@hash") {
+    let hash_kw = format!("{tag_prefix}hash");
+    if let Some(after) = inner.strip_prefix(&hash_kw) {
         after.is_empty() || after.starts_with(char::is_whitespace)
     } else {
         false
     }
 }
 
-fn normalize_reference_directive_in_line(line: &str) -> String {
-    if !line.contains("@ref") && !line.contains("@implements") {
+fn normalize_reference_directive_in_line(line: &str, tag_prefix: &str) -> String {
+    let kw_ref_begin = format!("{tag_prefix}ref.begin");
+    let kw_ref = format!("{tag_prefix}ref");
+    let kw_imp = format!("{tag_prefix}implements");
+
+    if !line.contains(&kw_ref) && !line.contains(&kw_imp) {
         return line.to_string();
     }
 
     // Locate comment segment containing `@ref` or `@implements`
     if let Some((prefix_part, body, suffix_part)) = split_directive_comment_parts(line) {
         let trimmed_body = body.trim();
-        for kw in ["@ref.begin", "@ref", "@implements"] {
+        for (kw, is_imp) in [
+            (kw_ref_begin.as_str(), false),
+            (kw_ref.as_str(), false),
+            (kw_imp.as_str(), true),
+        ] {
             if let Some(rest) = trimmed_body.strip_prefix(kw)
                 && (rest.is_empty() || rest.starts_with(char::is_whitespace))
             {
-                let canonical = canonicalize_ref_tokens(kw, rest.trim());
+                let canonical = canonicalize_ref_tokens(kw, is_imp, rest.trim());
                 return format!("{prefix_part} {canonical}{suffix_part}")
                     .trim_end_matches([' ', '\t'])
                     .to_string();
@@ -151,47 +195,77 @@ fn normalize_reference_directive_in_line(line: &str) -> String {
     line.to_string()
 }
 
-fn canonicalize_ref_tokens(kw: &str, rest: &str) -> String {
-    let mut tokens = rest.split_whitespace().peekable();
+fn canonicalize_ref_tokens(kw: &str, is_implements: bool, rest: &str) -> String {
+    let mut rem_input = rest.trim_start();
     let mut out_parts = vec![kw.to_string()];
 
-    if kw != "@implements" && tokens.peek().copied() == Some("default") {
+    if !is_implements
+        && let Some(after_def) = rem_input.strip_prefix("default")
+        && (after_def.is_empty() || after_def.starts_with(char::is_whitespace))
+    {
         out_parts.push("default".to_string());
-        tokens.next();
+        rem_input = after_def.trim_start();
     }
 
-    if let Some(raw_target) = tokens.next() {
-        // External `pkg@version` (including `@scope/pkg@version` or `cargo:serde@1.0`) -> `<pkg>@<VER>`
-        let (eco_prefix, rem) = if let Some((p, r)) = raw_target.split_once(':') {
-            if matches!(
-                p,
-                "ext" | "cargo" | "crate" | "pypi" | "pip" | "npm" | "go" | "pkg"
-            ) {
-                (Some(p), r)
-            } else {
-                (None, raw_target)
-            }
+    let Some((raw_target, after_target)) = split_ws_once(rem_input) else {
+        return out_parts.join(" ");
+    };
+    let after_target = after_target.trim_start();
+
+    // External `pkg@version` (including `@scope/pkg@version` or `cargo:serde@1.0`) -> `<pkg>@<VER>`
+    let (eco_prefix, rem) = if let Some((p, r)) = raw_target.split_once(':') {
+        if matches!(
+            p,
+            "ext" | "cargo" | "crate" | "pypi" | "pip" | "npm" | "go" | "pkg"
+        ) {
+            (Some(p), r)
         } else {
             (None, raw_target)
-        };
-
-        if let Some((pkg_name, ver_part)) = rem.rsplit_once('@')
-            && !pkg_name.is_empty()
-            && !ver_part.is_empty()
-        {
-            if let Some(eco) = eco_prefix {
-                out_parts.push(format!("{eco}:{pkg_name}@<VER>"));
-            } else {
-                out_parts.push(format!("{pkg_name}@<VER>"));
-            }
-            return out_parts.join(" ");
         }
+    } else {
+        (None, raw_target)
+    };
 
-        // Otherwise internal target or `eco:pkg <ver>`: omit trailing version/hash token
-        out_parts.push(raw_target.to_string());
+    if let Some((pkg_name, ver_part)) = rem.rsplit_once('@')
+        && !pkg_name.is_empty()
+        && !ver_part.is_empty()
+    {
+        if let Some(eco) = eco_prefix {
+            out_parts.push(format!("{eco}:{pkg_name}@<VER>"));
+        } else {
+            out_parts.push(format!("{pkg_name}@<VER>"));
+        }
+        if !after_target.is_empty() {
+            out_parts.push(after_target.to_string());
+        }
+        return out_parts.join(" ");
+    }
+
+    // Internal target or `eco:pkg <ver>`: strip version/hash token while preserving any inline `: <intent>` tail!
+    out_parts.push(raw_target.to_string());
+    if let Some((maybe_ver, tail_after_ver)) = split_ws_once(after_target) {
+        if matches!(maybe_ver, ":" | "-" | "--" | "—" | "|") || maybe_ver.starts_with(':') {
+            out_parts.push(after_target.to_string());
+        } else {
+            let tail_trimmed = tail_after_ver.trim();
+            if !tail_trimmed.is_empty() {
+                out_parts.push(tail_trimmed.to_string());
+            }
+        }
     }
 
     out_parts.join(" ")
+}
+
+fn split_ws_once(s: &str) -> Option<(&str, &str)> {
+    let t = s.trim_start();
+    if t.is_empty() {
+        return None;
+    }
+    match t.find(char::is_whitespace) {
+        Some(idx) => Some((&t[..idx], &t[idx..])),
+        None => Some((t, "")),
+    }
 }
 
 fn split_directive_comment_parts(line: &str) -> Option<(&str, &str, &str)> {
@@ -296,9 +370,22 @@ pub fn rewrite_scope_hashes_in_source(
     source: &str,
     scopes_to_update: &[&Scope],
 ) -> (String, usize) {
+    rewrite_scope_hashes_in_source_with_prefix(source, scopes_to_update, "@")
+}
+
+pub fn rewrite_scope_hashes_in_source_with_prefix(
+    source: &str,
+    scopes_to_update: &[&Scope],
+    tag_prefix: &str,
+) -> (String, usize) {
     if scopes_to_update.is_empty() {
         return (source.to_string(), 0);
     }
+    let pfx = if tag_prefix.is_empty() {
+        "@"
+    } else {
+        tag_prefix
+    };
 
     let newline = if source.contains("\r\n") {
         "\r\n"
@@ -320,7 +407,7 @@ pub fn rewrite_scope_hashes_in_source(
             continue;
         }
         let formatted_hash_line = format!(
-            "{} @hash {}{}",
+            "{} {pfx}hash {}{}",
             scope.comment_prefix, scope.computed_hash, scope.comment_suffix
         );
         if let Some(decl) = &scope.declared_hash {

@@ -151,4 +151,4 @@ cargo run --bin mela -- --root examples/auth_service graph -o /tmp/auth_graph.ht
 
 ## License
 
-MIT OR Apache-2.0
+[Apache-2.0](LICENSE)
