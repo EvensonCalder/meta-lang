@@ -1,0 +1,255 @@
+diff --git a/chi.go b/chi.go
+index 6911bb5..a7546ad 100644
+--- a/chi.go
++++ b/chi.go
+@@ -75,6 +75,9 @@ type Router interface {
+ 	// With adds inline middlewares for an endpoint handler.
+ 	With(middlewares ...func(http.Handler) http.Handler) Router
+ 
++	// Named returns an inline Router view that tags routes registered on it with `name`.
++	Named(name string) Router
++
+ 	// Group adds a new inline-Router along the current routing
+ 	// path, with a fresh middleware stack for the inline-Router.
+ 	Group(fn func(r Router)) Router
+@@ -133,6 +136,10 @@ type Routes interface {
+ 	// Find searches the routing tree for the pattern that matches
+ 	// the method/path.
+ 	Find(rctx *Context, method, path string) string
++
++	// RoutePatternByName searches the routing tree for the full route pattern
++	// registered under `name`.
++	RoutePatternByName(name string) (string, bool)
+ }
+ 
+ // Middlewares type is a slice of standard middleware handlers with methods
+diff --git a/context.go b/context.go
+index c5c9a74..1e99712 100644
+--- a/context.go
++++ b/context.go
+@@ -20,6 +20,17 @@ func URLParamFromCtx(ctx context.Context, key string) string {
+ 	return ""
+ }
+ 
++// RouteName returns the matched route's registered name from a http.Request object.
++func RouteName(r *http.Request) string {
++	if r == nil {
++		return ""
++	}
++	if rctx := RouteContext(r.Context()); rctx != nil {
++		return rctx.RouteName
++	}
++	return ""
++}
++
+ // RouteContext returns chi's routing Context object from a
+ // http.Request Context.
+ func RouteContext(ctx context.Context) *Context {
+@@ -74,6 +85,9 @@ type Context struct {
+ 	// patterns across a stack of sub-routers.
+ 	RoutePatterns []string
+ 
++	// RouteName is the registered name of the matched endpoint, if any.
++	RouteName string
++
+ 	methodsAllowed   []methodTyp // allowed methods in case of a 405
+ 	methodNotAllowed bool
+ }
+@@ -84,6 +98,7 @@ func (x *Context) Reset() {
+ 	x.RoutePath = ""
+ 	x.RouteMethod = ""
+ 	x.RoutePatterns = x.RoutePatterns[:0]
++	x.RouteName = ""
+ 	x.URLParams.Keys = x.URLParams.Keys[:0]
+ 	x.URLParams.Values = x.URLParams.Values[:0]
+ 
+diff --git a/mux.go b/mux.go
+index 7cfc614..4bd688c 100644
+--- a/mux.go
++++ b/mux.go
+@@ -45,6 +45,9 @@ type Mux struct {
+ 	// Controls the behaviour of middleware chain generation when a mux
+ 	// is registered as an inline group inside another mux.
+ 	inline bool
++
++	// Optional route name attached to routes registered via Named() inline views.
++	routeName string
+ }
+ 
+ // NewMux returns a newly initialized Mux object that implements the Router
+@@ -257,11 +260,31 @@ func (mx *Mux) With(middlewares ...func(http.Handler) http.Handler) Router {
+ 	im := &Mux{
+ 		pool: mx.pool, inline: true, parent: mx, tree: mx.tree, middlewares: mws,
+ 		notFoundHandler: mx.notFoundHandler, methodNotAllowedHandler: mx.methodNotAllowedHandler,
++		routeName: mx.routeName,
+ 	}
+ 
+ 	return im
+ }
+ 
++// Named returns an inline Mux view that attaches `name` to routes registered through it.
++func (mx *Mux) Named(name string) Router {
++	if !mx.inline && mx.handler == nil {
++		mx.updateRouteHandler()
++	}
++
++	var mws Middlewares
++	if mx.inline {
++		mws = make(Middlewares, len(mx.middlewares))
++		copy(mws, mx.middlewares)
++	}
++
++	return &Mux{
++		pool: mx.pool, inline: true, parent: mx, tree: mx.tree, middlewares: mws,
++		notFoundHandler: mx.notFoundHandler, methodNotAllowedHandler: mx.methodNotAllowedHandler,
++		routeName: name,
++	}
++}
++
+ // Group creates a new inline-Mux with a copy of middleware stack. It's useful
+ // for a group of handlers along the same routing path that use an additional
+ // set of middlewares. See _examples/.
+@@ -407,6 +430,31 @@ func (mx *Mux) Find(rctx *Context, method, path string) string {
+ 	return pattern
+ }
+ 
++// RoutePatternByName searches the routing tree (including mounted sub-routers)
++// for the full route pattern registered under `name`.
++func (mx *Mux) RoutePatternByName(name string) (string, bool) {
++	if name == "" {
++		return "", false
++	}
++	return findRoutePatternByName(mx, "", name)
++}
++
++func findRoutePatternByName(r Routes, parentPattern, name string) (string, bool) {
++	for _, rt := range r.Routes() {
++		for _, n := range rt.Names {
++			if n == name {
++				return replaceWildcards(parentPattern + rt.Pattern), true
++			}
++		}
++		if rt.SubRoutes != nil {
++			if pat, ok := findRoutePatternByName(rt.SubRoutes, parentPattern+rt.Pattern, name); ok {
++				return pat, true
++			}
++		}
++	}
++	return "", false
++}
++
+ // NotFoundHandler returns the default Mux 404 responder whenever a route
+ // cannot be found.
+ func (mx *Mux) NotFoundHandler() http.HandlerFunc {
+@@ -447,7 +495,11 @@ func (mx *Mux) handle(method methodTyp, pattern string, handler http.Handler) *n
+ 	}
+ 
+ 	// Add the endpoint to the tree and return the node
+-	return mx.tree.InsertRoute(method, pattern, h)
++	n := mx.tree.InsertRoute(method, pattern, h)
++	if mx.routeName != "" {
++		n.setRouteName(method, mx.routeName)
++	}
++	return n
+ }
+ 
+ // routeHTTP routes a http.Request through the Mux routing tree to serve
+diff --git a/tree.go b/tree.go
+index af4052c..f28b166 100644
+--- a/tree.go
++++ b/tree.go
+@@ -134,6 +134,9 @@ type endpoint struct {
+ 
+ 	// parameter keys recorded on handler nodes
+ 	paramKeys []string
++
++	// optional registered route name
++	name string
+ }
+ 
+ func (s endpoints) Value(method methodTyp) *endpoint {
+@@ -380,6 +383,26 @@ func (n *node) setEndpoint(method methodTyp, handler http.Handler, pattern strin
+ 	}
+ }
+ 
++func (n *node) setRouteName(method methodTyp, name string) {
++	if name == "" || method&mSTUB == mSTUB || n.endpoints == nil {
++		return
++	}
++	if method&mALL == mALL {
++		if ep := n.endpoints[mALL]; ep != nil {
++			ep.name = name
++		}
++		for _, m := range methodMap {
++			if ep := n.endpoints[m]; ep != nil {
++				ep.name = name
++			}
++		}
++		return
++	}
++	if ep := n.endpoints[method]; ep != nil {
++		ep.name = name
++	}
++}
++
+ func (n *node) FindRoute(rctx *Context, method methodTyp, path string) (*node, endpoints, http.Handler) {
+ 	// Reset the context routing pattern and params
+ 	rctx.routePattern = ""
+@@ -396,11 +419,12 @@ func (n *node) FindRoute(rctx *Context, method methodTyp, path string) (*node, e
+ 	rctx.URLParams.Keys = append(rctx.URLParams.Keys, rctx.routeParams.Keys...)
+ 	rctx.URLParams.Values = append(rctx.URLParams.Values, rctx.routeParams.Values...)
+ 
+-	// Record the routing pattern in the request lifecycle
++	// Record the routing pattern and route name in the request lifecycle
+ 	if rn.endpoints[method].pattern != "" {
+ 		rctx.routePattern = rn.endpoints[method].pattern
+ 		rctx.RoutePatterns = append(rctx.RoutePatterns, rctx.routePattern)
+ 	}
++	rctx.RouteName = rn.endpoints[method].name
+ 
+ 	return rn, rn.endpoints, rn.endpoints[method].handler
+ }
+@@ -657,12 +681,16 @@ func (n *node) routes() []Route {
+ 
+ 		for p, mh := range pats {
+ 			hs := make(map[string]http.Handler)
++			names := make(map[string]string)
+ 
+ 			// Walk() reads Handlers["*"] for With() middleware when recursing
+ 			// into a subroute, so keep it there even if it's also the stub.
+ 			if mh[mALL] != nil && mh[mALL].handler != nil {
+ 				if subroutes != nil || !equalHandlers(mh[mALL].handler, stubHandler) {
+ 					hs["*"] = mh[mALL].handler
++					if mh[mALL].name != "" && !equalHandlers(mh[mALL].handler, stubHandler) {
++						names["*"] = mh[mALL].name
++					}
+ 				}
+ 			}
+ 
+@@ -672,6 +700,9 @@ func (n *node) routes() []Route {
+ 				}
+ 				if m, ok := reverseMethodMap[mt]; ok {
+ 					hs[m] = h.handler
++					if h.name != "" {
++						names[m] = h.name
++					}
+ 				}
+ 			}
+ 
+@@ -680,7 +711,7 @@ func (n *node) routes() []Route {
+ 				continue
+ 			}
+ 
+-			rt := Route{subroutes, hs, p}
++			rt := Route{SubRoutes: subroutes, Handlers: hs, Pattern: p, Names: names}
+ 			rts = append(rts, rt)
+ 		}
+ 
+@@ -873,6 +904,7 @@ type Route struct {
+ 	SubRoutes Routes
+ 	Handlers  map[string]http.Handler
+ 	Pattern   string
++	Names     map[string]string
+ }
+ 
+ // WalkFunc is the type of the function called for each method and route visited by Walk.

@@ -1,0 +1,300 @@
+diff --git a/source/core/Ky.ts b/source/core/Ky.ts
+index 68e76a1..53acd2c 100644
+--- a/source/core/Ky.ts
++++ b/source/core/Ky.ts
+@@ -3,7 +3,7 @@ import {NetworkError} from '../errors/NetworkError.js';
+ import {NonError} from '../errors/NonError.js';
+ import {ForceRetryError} from '../errors/ForceRetryError.js';
+ import {SchemaValidationError} from '../errors/SchemaValidationError.js';
+-import {TimeoutError} from '../errors/TimeoutError.js';
++import {TimeoutError, type TimeoutPhase, type TimeoutSource} from '../errors/TimeoutError.js';
+ import type {
+ 	Input,
+ 	InitOptions,
+@@ -425,7 +425,7 @@ export class Ky {
+ 				}
+ 
+ 				if (parsedResult === timedOut) {
+-					await ky.#throwProcessedError(new TimeoutError(request), request);
++					await ky.#throwProcessedError(new TimeoutError(request, {phase: 'body', source: 'totalTimeout'}), request);
+ 				}
+ 
+ 				return parsedResult;
+@@ -633,7 +633,7 @@ export class Ky {
+ 				// eslint-disable-next-line no-await-in-loop
+ 				httpError.data = await this.#getResponseData(currentResponse);
+ 				this.#throwIfAbortedByUser();
+-				this.#throwIfTotalTimeoutExhausted();
++				this.#throwIfTotalTimeoutExhausted(this.#sentRequest, 'body');
+ 
+ 				if (responseFromHook) {
+ 					throw httpError;
+@@ -710,7 +710,7 @@ export class Ky {
+ 			const result = await this.#raceWithTotalTimeout(async () => shouldRetry({error: errorObject, retryCount: this.#retryCount + 1}));
+ 			this.#throwIfAbortedByUser();
+ 			if (result === timedOut) {
+-				throw new TimeoutError(this.#sentRequest);
++				throw new TimeoutError(this.#sentRequest, {phase: 'hook', source: 'totalTimeout'});
+ 			}
+ 
+ 			// Only exact booleans override the default retry checks.
+@@ -818,10 +818,10 @@ export class Ky {
+ 		// A timed-out read or parse gives up on the data, but an exhausted `totalTimeout` still fails the request.
+ 		const throwIfTotalTimeoutReached = ({fromTotalTimeout}: ErrorDataTimeout): void => {
+ 			if (fromTotalTimeout) {
+-				throw new TimeoutError(request);
++				throw new TimeoutError(request, {phase: 'body', source: 'totalTimeout'});
+ 			}
+ 
+-			this.#throwIfTotalTimeoutExhausted(request);
++			this.#throwIfTotalTimeoutExhausted(request, 'body');
+ 		};
+ 
+ 		// Even with request timeouts disabled, bound error-body reads so retries and error propagation
+@@ -856,7 +856,7 @@ export class Ky {
+ 		const errorDataTimeout = this.#options.timeout === false ? 10_000 : this.#options.timeout;
+ 		const remainingTotal = this.#getRemainingTotalTimeout();
+ 		if (remainingTotal === 0) {
+-			throw new TimeoutError(request);
++			throw new TimeoutError(request, {phase: 'body', source: 'totalTimeout'});
+ 		}
+ 
+ 		return {
+@@ -866,23 +866,34 @@ export class Ky {
+ 	}
+ 
+ 	// The smaller of `timeout` and the `totalTimeout` budget left, or `undefined` when neither applies, since `setTimeout()` cannot wait forever.
+-	#getEffectiveTimeout(): number | undefined {
++	#getEffectiveTimeout(
++		phase: 'fetch' | 'body' = 'fetch',
++		request: Request = this.#sentRequest,
++	): {milliseconds: number; source: TimeoutSource} | undefined {
+ 		const remainingTotal = this.#getRemainingTotalTimeout();
+ 		if (remainingTotal === 0) {
+-			throw new TimeoutError(this.#sentRequest);
++			throw new TimeoutError(request, {phase, source: 'totalTimeout'});
+ 		}
+ 
+-		const effectiveTimeout = Math.min(this.#options.timeout === false ? Number.POSITIVE_INFINITY : this.#options.timeout, remainingTotal);
+-		return effectiveTimeout === Number.POSITIVE_INFINITY ? undefined : effectiveTimeout;
++		const attemptTimeout = this.#options.timeout === false ? Number.POSITIVE_INFINITY : this.#options.timeout;
++		const milliseconds = Math.min(attemptTimeout, remainingTotal);
++		if (milliseconds === Number.POSITIVE_INFINITY) {
++			return undefined;
++		}
++
++		return {
++			milliseconds,
++			source: remainingTotal <= attemptTimeout ? 'totalTimeout' : 'timeout',
++		};
+ 	}
+ 
+ 	// Unlike error bodies (`#getResponseData`), a successful body read has no fallback value to return -
+ 	// the caller's `.json()`/`.text()`/etc. promise must settle, so a timeout here always rejects.
+ 	async #raceBodyRead(createBodyPromise: () => Promise<unknown>, response: Response): Promise<unknown> {
+ 		const failedRequest = this.#getResponseRequest(response);
+-		let timeoutMilliseconds: number | undefined;
++		let effectiveTimeout: {milliseconds: number; source: TimeoutSource} | undefined;
+ 		try {
+-			timeoutMilliseconds = this.#getEffectiveTimeout();
++			effectiveTimeout = this.#getEffectiveTimeout('body', failedRequest);
+ 		} catch (error: unknown) {
+ 			await this.#throwProcessedError(error, failedRequest);
+ 		}
+@@ -891,9 +902,9 @@ export class Ky {
+ 
+ 		let result: unknown;
+ 		try {
+-			result = timeoutMilliseconds === undefined
++			result = effectiveTimeout === undefined
+ 				? await bodyPromise
+-				: await raceWithTimeout(bodyPromise, timeoutMilliseconds);
++				: await raceWithTimeout(bodyPromise, effectiveTimeout.milliseconds);
+ 		} catch (error: unknown) {
+ 			if (this.#userProvidedAbortSignal?.aborted) {
+ 				await this.#throwProcessedError(this.#userProvidedAbortSignal.reason, failedRequest);
+@@ -922,7 +933,8 @@ export class Ky {
+ 			// `response.body.cancel()` would reject as "already locked". Aborting the request's
+ 			// signal is what actually interrupts the underlying network read.
+ 			this.#abortController?.abort();
+-			await this.#throwProcessedError(new TimeoutError(failedRequest), failedRequest);
++			const source: TimeoutSource = this.#getRemainingTotalTimeout() === 0 ? 'totalTimeout' : effectiveTimeout!.source;
++			await this.#throwProcessedError(new TimeoutError(failedRequest, {phase: 'body', source}), failedRequest);
+ 		}
+ 
+ 		return result;
+@@ -1032,9 +1044,9 @@ export class Ky {
+ 		return this.#originalRequest ?? this.request;
+ 	}
+ 
+-	#throwIfTotalTimeoutExhausted(request: Request = this.#sentRequest): void {
++	#throwIfTotalTimeoutExhausted(request: Request = this.#sentRequest, phase: TimeoutPhase = 'delay'): void {
+ 		if (this.#getRemainingTotalTimeout() === 0) {
+-			throw new TimeoutError(request);
++			throw new TimeoutError(request, {phase, source: 'totalTimeout'});
+ 		}
+ 	}
+ 
+@@ -1048,7 +1060,7 @@ export class Ky {
+ 			}));
+ 
+ 			if (result === timedOut) {
+-				throw new TimeoutError(this.#sentRequest);
++				throw new TimeoutError(this.#sentRequest, {phase: 'hook', source: 'totalTimeout'});
+ 			}
+ 
+ 			if (isRequest(result)) {
+@@ -1082,7 +1094,7 @@ export class Ky {
+ 				}));
+ 
+ 				if (modifiedResponse === timedOut) {
+-					throw new TimeoutError(this.#sentRequest);
++					throw new TimeoutError(this.#sentRequest, {phase: 'hook', source: 'totalTimeout'});
+ 				}
+ 
+ 				if (isRetryMarker(modifiedResponse)) {
+@@ -1130,19 +1142,19 @@ export class Ky {
+ 
+ 		const remainingTimeout = this.#getRemainingTotalTimeout();
+ 		if (remainingTimeout === 0) {
+-			throw new TimeoutError(this.#sentRequest);
++			throw new TimeoutError(this.#sentRequest, {phase: 'delay', source: 'totalTimeout'});
+ 		}
+ 
+ 		// If waiting would consume all remaining budget, time out without starting another request.
+ 		if (retryDelay >= remainingTimeout) {
+ 			await delay(remainingTimeout, delayOptions);
+-			throw new TimeoutError(this.#sentRequest);
++			throw new TimeoutError(this.#sentRequest, {phase: 'delay', source: 'totalTimeout'});
+ 		}
+ 
+ 		// Only use user-provided signal for delay, not our internal abortController
+ 		await delay(retryDelay, delayOptions);
+ 
+-		this.#throwIfTotalTimeoutExhausted();
++		this.#throwIfTotalTimeoutExhausted(this.#sentRequest, 'delay');
+ 
+ 		// Reset abortController if it was aborted (happens on timeout retry) so hooks and the retried request get a fresh signal
+ 		if (this.#abortController?.signal.aborted) {
+@@ -1183,7 +1195,7 @@ export class Ky {
+ 			}
+ 
+ 			if (hookResult === timedOut) {
+-				throw new TimeoutError(this.#sentRequest);
++				throw new TimeoutError(this.#sentRequest, {phase: 'hook', source: 'totalTimeout'});
+ 			}
+ 
+ 			if (isRequest(hookResult)) {
+@@ -1235,14 +1247,15 @@ export class Ky {
+ 		}
+ 
+ 		try {
+-			const effectiveTimeout = this.#getEffectiveTimeout();
++			const effectiveTimeout = this.#getEffectiveTimeout('fetch', request);
+ 
+ 			// Called unbound so a native `window.fetch` is not invoked with the options object as `this`, which throws "Illegal invocation" in browsers.
+ 			const {fetch} = this.#options;
+ 			const response = effectiveTimeout === undefined
+ 				? await fetch(request, nonRequestOptions)
+ 				: await timeout(request, nonRequestOptions, this.#abortController, {
+-					timeout: effectiveTimeout,
++					timeout: effectiveTimeout.milliseconds,
++					source: effectiveTimeout.source,
+ 					fetch,
+ 				});
+ 
+@@ -1254,7 +1267,7 @@ export class Ky {
+ 			if (this.#getRemainingTotalTimeout() === 0) {
+ 				this.#abortController?.abort();
+ 				cancelBody(response);
+-				throw new TimeoutError(request);
++				throw new TimeoutError(request, {phase: 'fetch', source: 'totalTimeout'});
+ 			}
+ 
+ 			return this.#setResponseRequest(response, request);
+@@ -1262,7 +1275,7 @@ export class Ky {
+ 			this.#throwIfAbortedByUser();
+ 			if (this.#getRemainingTotalTimeout() === 0) {
+ 				this.#abortController?.abort();
+-				throw new TimeoutError(request);
++				throw new TimeoutError(request, {phase: 'fetch', source: 'totalTimeout'});
+ 			}
+ 
+ 			if (isRawNetworkError(error)) {
+diff --git a/source/errors/TimeoutError.ts b/source/errors/TimeoutError.ts
+index f9b276c..efb5847 100644
+--- a/source/errors/TimeoutError.ts
++++ b/source/errors/TimeoutError.ts
+@@ -1,15 +1,26 @@
+ import type {KyRequest} from '../types/request.js';
+ import {KyError} from './KyError.js';
+ 
++export type TimeoutPhase = 'fetch' | 'body' | 'hook' | 'delay';
++export type TimeoutSource = 'timeout' | 'totalTimeout';
++export type TimeoutErrorDetails = {
++	phase?: TimeoutPhase;
++	source?: TimeoutSource;
++};
++
+ /**
+-Error thrown when the request times out. It has a `request` property with the `Request` object.
++Error thrown when the request times out. It has a `request` property with the `Request` object, plus `phase` and `source` metadata.
+ */
+ export class TimeoutError extends KyError {
+ 	override name = 'TimeoutError';
+ 	request: KyRequest;
++	readonly phase: TimeoutPhase;
++	readonly source: TimeoutSource;
+ 
+-	constructor(request: Request) {
++	constructor(request: Request, details?: TimeoutErrorDetails) {
+ 		super(`Request timed out: ${request.method} ${request.url}`);
+ 		this.request = request;
++		this.phase = details?.phase ?? 'fetch';
++		this.source = details?.source ?? 'timeout';
+ 	}
+ }
+diff --git a/source/index.ts b/source/index.ts
+index 5507048..ddf641a 100644
+--- a/source/index.ts
++++ b/source/index.ts
+@@ -97,7 +97,12 @@ export {KyError} from './errors/KyError.js';
+ export {HTTPError} from './errors/HTTPError.js';
+ export {SchemaValidationError} from './errors/SchemaValidationError.js';
+ export {NetworkError} from './errors/NetworkError.js';
+-export {TimeoutError} from './errors/TimeoutError.js';
++export {
++	TimeoutError,
++	type TimeoutPhase,
++	type TimeoutSource,
++	type TimeoutErrorDetails,
++} from './errors/TimeoutError.js';
+ export {ResponseSizeError} from './errors/ResponseSizeError.js';
+ export {ForceRetryError} from './errors/ForceRetryError.js';
+ export {
+diff --git a/source/utils/timeout.ts b/source/utils/timeout.ts
+index d74886b..d4db6c0 100644
+--- a/source/utils/timeout.ts
++++ b/source/utils/timeout.ts
+@@ -1,10 +1,11 @@
+-import {TimeoutError} from '../errors/TimeoutError.js';
++import {TimeoutError, type TimeoutSource} from '../errors/TimeoutError.js';
+ import type {InternalOptions} from '../types/options.js';
+ import {cancelBody} from './body.js';
+ 
+ export type TimeoutOptions = {
+ 	timeout: number;
+ 	fetch: InternalOptions['fetch'];
++	source?: TimeoutSource;
+ };
+ 
+ // `Promise.race()` workaround (#91)
+@@ -24,7 +25,7 @@ export default async function timeout(
+ 
+ 				abortController?.abort();
+ 
+-				reject(new TimeoutError(request));
++				reject(new TimeoutError(request, {phase: 'fetch', source: options.source ?? 'timeout'}));
+ 			}, options.timeout);
+ 
+ 			// Called unbound so a native `window.fetch` is not invoked with `options` as `this`, which throws "Illegal invocation" in browsers.

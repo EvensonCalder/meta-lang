@@ -1,0 +1,184 @@
+diff --git a/source/core/Ky.ts b/source/core/Ky.ts
+index 68e76a1..e59321e 100644
+--- a/source/core/Ky.ts
++++ b/source/core/Ky.ts
+@@ -219,7 +219,7 @@ const withAttemptDefaults = ({throwHttpErrors = true, timeout = 10_000, fetch =
+ 
+ // These callbacks are called directly, so a non-function value otherwise surfaces as a runtime error naming Ky's own internals rather than the option the caller set.
+ const validateCallbackOptions = (options: Record<string, unknown>): void => {
+-	for (const key of ['parseJson', 'stringifyJson', 'fetch', 'onDownloadProgress', 'onUploadProgress'] as const) {
++	for (const key of ['parseJson', 'stringifyJson', 'fetch', 'onDownloadProgress', 'onUploadProgress', 'onRetry'] as const) {
+ 		if (options[key] !== undefined && typeof options[key] !== 'function') {
+ 			throw new TypeError(`The \`${key}\` option must be a function`);
+ 		}
+@@ -1211,6 +1211,19 @@ export class Ky {
+ 
+ 		this.#throwIfTotalTimeoutExhausted();
+ 
++		const {onRetry} = this.#options;
++		if (onRetry !== undefined) {
++			const onRetryResult = await this.#raceWithTotalTimeout(async () => onRetry({
++				request: this.request,
++				error: NonError.wrap(error),
++				retryCount: this.#retryCount + 1,
++				delay: retryDelay,
++			}));
++			if (onRetryResult === timedOut) {
++				throw new TimeoutError(this.#sentRequest);
++			}
++		}
++
+ 		this.#retryCount++;
+ 		return this.#retry();
+ 	}
+@@ -1220,10 +1233,14 @@ export class Ky {
+ 		cancelBody(this.#originalRequest, this.request);
+ 
+ 		const nonRequestOptions = findUnknownOptions(this.#options);
+-		this.#retryLimit = normalizeRetryOptions(this.#options.retry).limit;
++		const normalizedRetry = normalizeRetryOptions(this.#options.retry);
++		this.#retryLimit = normalizedRetry.limit;
+ 		// Reattach the managed signal because Node.js can garbage-collect the abort controller used by Request.clone().
+ 		const retryRequest = this.#retryLimit > 0 ? this.#withManagedSignal(this.request.clone()) : undefined;
+ 		const request = this.#wrapRequestWithUploadProgress(this.request);
++		if (normalizedRetry.attemptHeader !== undefined && this.#retryCount >= 1) {
++			request.headers.set(normalizedRetry.attemptHeader, String(this.#retryCount));
++		}
+ 
+ 		// Cloning is done here to prepare in advance for retries.
+ 		// Skip cloning when retries are disabled - cloning a streaming body calls ReadableStream#tee()
+diff --git a/source/core/constants.ts b/source/core/constants.ts
+index 4d881f6..541ee64 100644
+--- a/source/core/constants.ts
++++ b/source/core/constants.ts
+@@ -263,7 +263,7 @@ const response = await api.get('https://example.com/api');
+ export const retry = (options?: ForceRetryOptions) => new RetryMarker(options);
+ 
+ // Ky reads these again for every attempt, so a `beforeRetry` hook can change them without rebuilding the request.
+-export const beforeRetryOptionKeys = ['onUploadProgress', 'onDownloadProgress', 'timeout', 'fetch', 'throwHttpErrors'] as const;
++export const beforeRetryOptionKeys = ['onUploadProgress', 'onDownloadProgress', 'onRetry', 'timeout', 'fetch', 'throwHttpErrors'] as const;
+ 
+ export const kyOptionKeys: KyOptionsRegistry = {
+ 	json: true,
+@@ -280,6 +280,7 @@ export const kyOptionKeys: KyOptionsRegistry = {
+ 	throwHttpErrors: true,
+ 	onDownloadProgress: true,
+ 	onUploadProgress: true,
++	onRetry: true,
+ 	fetch: true,
+ 	context: true,
+ };
+diff --git a/source/index.ts b/source/index.ts
+index 5507048..bede5e8 100644
+--- a/source/index.ts
++++ b/source/index.ts
+@@ -67,6 +67,7 @@ export type {
+ 	NormalizedOptions,
+ 	RetryOptions,
+ 	ShouldRetryState,
++	OnRetryState,
+ 	SearchParamsOption,
+ 	Progress,
+ } from './types/options.js';
+diff --git a/source/types/options.ts b/source/types/options.ts
+index f02094b..53e5059 100644
+--- a/source/types/options.ts
++++ b/source/types/options.ts
+@@ -18,6 +18,13 @@ export type HttpMethod = LiteralUnion<RequestHttpMethod | 'options' | 'trace', s
+ 
+ export type Input = string | URL | Request;
+ 
++export type OnRetryState = {
++	request: Request;
++	error: Error;
++	retryCount: number;
++	delay: number;
++};
++
+ export type Progress = {
+ 	/**
+ 	A number between `0` and `1` representing the progress percentage.
+@@ -344,6 +351,11 @@ export type KyOptions = {
+ 	*/
+ 	onUploadProgress?: ((progress: Progress, chunk: Uint8Array) => void) | undefined;
+ 
++	/**
++	Callback invoked right before a confirmed retry attempt is sent.
++	*/
++	onRetry?: ((state: OnRetryState) => void | Promise<void>) | undefined;
++
+ 	/**
+ 	User-defined `fetch` function.
+ 	Has to be fully compatible with the [Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) standard. It must resolve with a `Response`, or a `TypeError` is thrown.
+@@ -518,8 +530,10 @@ export type InitOptions = Omit<Options, 'retry' | 'hooks'> & {
+ };
+ 
+ type NormalizedRetryOptions = {
+-	[Key in Exclude<keyof MutableRetryOptions, 'shouldRetry'>]-?: Key extends 'jitter' ? MutableRetryOptions[Key] : Exclude<MutableRetryOptions[Key], undefined>;
+-} & Pick<MutableRetryOptions, 'shouldRetry'>;
++	[Key in Exclude<keyof MutableRetryOptions, 'shouldRetry' | 'attemptHeader'>]-?: Key extends 'jitter' ? MutableRetryOptions[Key] : Exclude<MutableRetryOptions[Key], undefined>;
++} & Pick<MutableRetryOptions, 'shouldRetry'> & {
++	attemptHeader: string | undefined;
++};
+ 
+ export type InternalOptions = Omit<Options, 'hooks' | 'retry' | 'context' | 'throwHttpErrors'> & {
+ 	headers: Headers;
+@@ -549,6 +563,7 @@ export interface NormalizedOptions extends Readonly<RequestInit> { // eslint-dis
+ 	readonly prefix: string;
+ 	readonly onDownloadProgress?: NonNullable<Options['onDownloadProgress']>;
+ 	readonly onUploadProgress?: NonNullable<Options['onUploadProgress']>;
++	readonly onRetry?: NonNullable<Options['onRetry']>;
+ 	readonly context: Record<string, unknown>;
+ }
+ 
+diff --git a/source/types/retry.ts b/source/types/retry.ts
+index 9f9eaad..92b5ac8 100644
+--- a/source/types/retry.ts
++++ b/source/types/retry.ts
+@@ -186,4 +186,11 @@ export type RetryOptions = {
+ 	```
+ 	*/
+ 	shouldRetry?: ((state: ShouldRetryState) => boolean | void | Promise<boolean | void>) | undefined;
++
++	/**
++	Header name to attach the 1-based retry attempt count to on retried requests (`true` uses `'x-retry-count'`).
++
++	@default undefined
++	*/
++	attemptHeader?: boolean | string | undefined;
+ };
+diff --git a/source/utils/normalize.ts b/source/utils/normalize.ts
+index c229caa..ac6d5b9 100644
+--- a/source/utils/normalize.ts
++++ b/source/utils/normalize.ts
+@@ -32,6 +32,7 @@ const defaultRetryOptions: InternalRetryOptions = {
+ 	delay: attemptCount => 0.3 * (2 ** (attemptCount - 1)) * 1000,
+ 	jitter: undefined,
+ 	retryOnTimeout: false,
++	attemptHeader: undefined,
+ };
+ 
+ export const normalizeRetryOptions = (retry: number | RetryOptions = {}): InternalRetryOptions => {
+@@ -92,9 +93,22 @@ export const normalizeRetryOptions = (retry: number | RetryOptions = {}): Intern
+ 		throw new TypeError('`retry.retryOnTimeout` must be a boolean');
+ 	}
+ 
++	const rawAttemptHeader: unknown = (retry as RetryOptions).attemptHeader;
++	let normalizedAttemptHeader: string | undefined;
++	if (rawAttemptHeader === undefined || rawAttemptHeader === false) {
++		normalizedAttemptHeader = undefined;
++	} else if (rawAttemptHeader === true) {
++		normalizedAttemptHeader = 'x-retry-count';
++	} else if (typeof rawAttemptHeader === 'string' && rawAttemptHeader.trim().length > 0) {
++		normalizedAttemptHeader = rawAttemptHeader.trim();
++	} else {
++		throw new TypeError('`retry.attemptHeader` must be a boolean or a non-empty string');
++	}
++
+ 	normalizedRetry.methods = normalizedRetry.methods.map(method => normalizeRetryMethod(method));
+ 	normalizedRetry.statusCodes = [...normalizedRetry.statusCodes];
+ 	normalizedRetry.afterStatusCodes = [...normalizedRetry.afterStatusCodes];
++	normalizedRetry.attemptHeader = normalizedAttemptHeader;
+ 
+ 	return normalizedRetry;
+ };
