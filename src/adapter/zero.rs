@@ -1,5 +1,5 @@
 // @scope.file adapter.zero
-// @hash sha256:4606ada5b1415353
+// @hash sha256:8153025ab964885c
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.scanner sha256:8b54ff08f535fb0a
 // Language-agnostic `melao` fallback block resolver without Tree-sitter grammars.
@@ -18,6 +18,7 @@ pub fn analyze(_rel_path: &str, _source: &str) -> AdapterAnalysis {
         symbols: Vec::new(),
         calls: Vec::new(),
         diagnostics: Vec::new(),
+        namespace: None,
     }
 }
 

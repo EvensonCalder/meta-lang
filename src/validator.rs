@@ -1,13 +1,13 @@
 // @scope.file core.validator
-// @hash sha256:7619e4d39fcacf42
+// @hash sha256:463387a755c515e0
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
-// @ref default core.config sha256:878dc45e40321814
-// @ref default core.index sha256:e70ad746aa3fe75e
-// @ref default core.model sha256:d87ebfec75cd5120
+// @ref default core.config sha256:a16cd841c0aa6f06
+// @ref default core.index sha256:c1a7ccb40aed1a03
+// @ref default core.model sha256:16705db21c844f26
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,10 @@ use crate::config::{
     CONFIG_FILE, MELA_DIR, MelaConfig, RequireFnScope, RuleSeverity, is_supported_0_1_spec,
 };
 use crate::index::ProjectIndex;
-use crate::model::{BoundaryStyle, Diagnostic, DiagnosticCode, Scope, Severity, hashes_match};
+use crate::model::{
+    AstSymbol, BoundaryStyle, DetectedCall, Diagnostic, DiagnosticCode, Scope, Severity,
+    hashes_match,
+};
 use crate::{ANNOTATION_SPEC_VERSION, DATA_SPEC_VERSION};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,8 +75,30 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
         });
     }
 
+    let mut ignored_spans_by_file: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
+    for (f, start, end) in &index.ignored_symbol_spans {
+        ignored_spans_by_file
+            .entry(f.as_str())
+            .or_default()
+            .push((*start, *end));
+    }
+
     // 1. Check required function scopes (`require_fn_scope = "public" | "all"`)
     if cfg.scope.require_fn_scope != RequireFnScope::None {
+        let mut scopes_by_file: HashMap<&str, Vec<&Scope>> = HashMap::new();
+        for s in index.scopes.values() {
+            scopes_by_file
+                .entry(s.span.file.as_str())
+                .or_default()
+                .push(s);
+        }
+        let mut ignored_lines_by_file: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (f, line) in &index.ignored_symbol_lines {
+            ignored_lines_by_file
+                .entry(f.as_str())
+                .or_default()
+                .push(*line);
+        }
         for sym in &index.symbols {
             if !matches!(sym.kind.as_str(), "fn" | "method") {
                 continue;
@@ -81,17 +106,27 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
             if cfg.scope.require_fn_scope == RequireFnScope::Public && !sym.is_public {
                 continue;
             }
-            let explicitly_ignored = index.ignored_symbol_lines.iter().any(|(f, line)| {
-                f == &sym.file
-                    && *line < sym.start_line
-                    && sym.attr_start_line.min(sym.start_line) <= *line + 3
-            });
+            let explicitly_ignored =
+                if let Some(spans) = ignored_spans_by_file.get(sym.file.as_str()) {
+                    spans
+                        .iter()
+                        .any(|(s, e)| *s <= sym.start_line && sym.end_line <= *e)
+                } else {
+                    ignored_lines_by_file
+                        .get(sym.file.as_str())
+                        .is_some_and(|lines| {
+                            lines.iter().any(|line| {
+                                *line < sym.start_line
+                                    && sym.attr_start_line.min(sym.start_line) <= *line + 3
+                            })
+                        })
+                };
             if explicitly_ignored {
                 continue;
             }
-            let covered = index.scopes.values().any(|s| {
-                s.span.file == sym.file
-                    && s.boundary_style != BoundaryStyle::WholeFile
+            let file_scopes = scopes_by_file.get(sym.file.as_str());
+            let covered = file_scopes.into_iter().flatten().any(|s| {
+                s.boundary_style != BoundaryStyle::WholeFile
                     && s.kind != "module"
                     && s.span.start_line <= sym.start_line
                     && s.span.end_line >= sym.end_line
@@ -168,7 +203,10 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                     file: Some(scope.span.file.clone()),
                     line: Some(scope.span.start_line),
                     scope_id: Some(scope.id.clone()),
-                    hint: Some("Keep Intent concise and focused on non-obvious design decisions".to_string()),
+                    hint: Some(
+                        "Keep Intent concise and focused on non-obvious design decisions"
+                            .to_string(),
+                    ),
                 });
             }
         }
@@ -222,6 +260,42 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
             _ => {}
         }
 
+        // Validate explicit `@parent` existence and acyclicity
+        if let Some(ep) = &scope.explicit_parent {
+            if !index.scopes.contains_key(ep) {
+                diags.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: DiagnosticCode::ParentTargetNotFound,
+                    message: format!(
+                        "scope `{}` `@parent {}` targets an unknown Scope",
+                        scope.id, ep
+                    ),
+                    file: Some(scope.span.file.clone()),
+                    line: Some(scope.span.start_line),
+                    scope_id: Some(scope.id.clone()),
+                    hint: Some(
+                        "Declare the parent Scope or update `@parent` to an existing Scope ID"
+                            .to_string(),
+                    ),
+                });
+            } else if parent_reaches(&index.scopes, ep, &scope.id) {
+                diags.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: DiagnosticCode::ParentCycle,
+                    message: format!(
+                        "scope `{}` `@parent {}` forms a hierarchy cycle",
+                        scope.id, ep
+                    ),
+                    file: Some(scope.span.file.clone()),
+                    line: Some(scope.span.start_line),
+                    scope_id: Some(scope.id.clone()),
+                    hint: Some(
+                        "Break the `@parent` cycle so Scope containment forms a tree".to_string(),
+                    ),
+                });
+            }
+        }
+
         // Validate `@implements` links
         for imp in &scope.implements {
             match index.scopes.get(&imp.target) {
@@ -239,48 +313,74 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                         hint: None,
                     });
                 }
-                Some(target_scope) => match &imp.declared_hash {
-                    None if cfg.validation.require_implements_hash => {
-                        diags.push(Diagnostic {
-                            severity: Severity::Error,
-                            code: DiagnosticCode::RefHashMissing,
-                            message: format!(
-                                "scope `{}` `@implements {}` is missing target Spec hash",
+                Some(target_scope) => {
+                    if implements_reaches(&index.scopes, &imp.target, &scope.id) {
+                        let msg = if imp.target == scope.id {
+                            format!("scope `{}` cannot `@implements` itself", scope.id)
+                        } else {
+                            format!(
+                                "scope `{}` `@implements {}` forms a cycle",
                                 scope.id, imp.target
-                            ),
-                            file: Some(scope.span.file.clone()),
-                            line: Some(imp.line),
-                            scope_id: Some(scope.id.clone()),
-                            hint: Some(format!(
-                                "Target `{}` currently has hash `{}`",
-                                imp.target, target_scope.computed_hash
-                            )),
-                        });
-                    }
-                    Some(decl_hash) if !hashes_match(decl_hash, &target_scope.computed_hash) => {
+                            )
+                        };
                         diags.push(Diagnostic {
                             severity: Severity::Error,
-                            code: DiagnosticCode::ImplementsHashStale,
-                            message: format!(
-                                "scope `{}` implements `{}` at stale hash `{}` (target current hash: `{}` at {}:{})",
-                                scope.id,
-                                imp.target,
-                                decl_hash,
-                                target_scope.computed_hash,
-                                target_scope.span.file,
-                                target_scope.span.start_line
-                            ),
+                            code: DiagnosticCode::ImplementsCycle,
+                            message: msg,
                             file: Some(scope.span.file.clone()),
                             line: Some(imp.line),
                             scope_id: Some(scope.id.clone()),
-                            hint: Some(format!(
-                                "Verify implementation still satisfies `{}` and update `@implements {} {}`",
-                                imp.target, imp.target, target_scope.computed_hash
-                            )),
+                            hint: Some(
+                                "`@implements` must form a DAG from implementation Scopes to higher-level specs"
+                                    .to_string(),
+                            ),
                         });
                     }
-                    _ => {}
-                },
+                    match &imp.declared_hash {
+                        None if cfg.validation.require_implements_hash => {
+                            diags.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: DiagnosticCode::RefHashMissing,
+                                message: format!(
+                                    "scope `{}` `@implements {}` is missing target Spec hash",
+                                    scope.id, imp.target
+                                ),
+                                file: Some(scope.span.file.clone()),
+                                line: Some(imp.line),
+                                scope_id: Some(scope.id.clone()),
+                                hint: Some(format!(
+                                    "Target `{}` currently has hash `{}`",
+                                    imp.target, target_scope.computed_hash
+                                )),
+                            });
+                        }
+                        Some(decl_hash)
+                            if !hashes_match(decl_hash, &target_scope.computed_hash) =>
+                        {
+                            diags.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: DiagnosticCode::ImplementsHashStale,
+                                message: format!(
+                                    "scope `{}` implements `{}` at stale hash `{}` (target current hash: `{}` at {}:{})",
+                                    scope.id,
+                                    imp.target,
+                                    decl_hash,
+                                    target_scope.computed_hash,
+                                    target_scope.span.file,
+                                    target_scope.span.start_line
+                                ),
+                                file: Some(scope.span.file.clone()),
+                                line: Some(imp.line),
+                                scope_id: Some(scope.id.clone()),
+                                hint: Some(format!(
+                                    "Verify implementation still satisfies `{}` and update `@implements {} {}`",
+                                    imp.target, imp.target, target_scope.computed_hash
+                                )),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -298,7 +398,10 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                 file: Some(r.span.file.clone()),
                 line: Some(r.span.start_line),
                 scope_id: r.source_scope.clone(),
-                hint: Some("Provide an explicit call Intent explaining why this dependency is needed".to_string()),
+                hint: Some(
+                    "Provide an explicit call Intent explaining why this dependency is needed"
+                        .to_string(),
+                ),
             });
         } else if !r.is_default && r.intent.trim().is_empty() {
             diags.push(Diagnostic {
@@ -346,7 +449,7 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                                         severity: Severity::Info,
                                         code: DiagnosticCode::ExternalDepUnverified,
                                         message: format!(
-                                            "external package `{}@{ver}` not found in local project manifests",
+                                            "external package `{}@{ver}` could not be verified against local project manifests",
                                             r.target
                                         ),
                                         file: Some(r.span.file.clone()),
@@ -483,15 +586,34 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
     // 4. AST-assisted unreferenced / unresolved call checks
     if cfg.validation.check_calls && cfg.validation.unreferenced_call_severity != RuleSeverity::Off
     {
-        check_ast_calls(index, cfg, strict, &mut diags);
+        check_ast_calls(index, cfg, strict, &ignored_spans_by_file, &mut diags);
     }
 
-    // Sort deterministically by severity, file, line
+    // Explicit path filters narrow reporting, but project-level config diagnostics always apply
+    if let Some(focus) = &index.focus_files {
+        let config_rel = format!("{MELA_DIR}/{CONFIG_FILE}");
+        diags.retain(|d| {
+            d.file
+                .as_ref()
+                .is_none_or(|f| f == &config_rel || focus.contains(f))
+        });
+    }
+
+    // Sort deterministically by severity, file, line, then drop exact duplicates
     diags.sort_by(|a, b| {
         a.severity
             .cmp(&b.severity)
             .then_with(|| a.file.cmp(&b.file))
             .then_with(|| a.line.cmp(&b.line))
+    });
+    let mut seen = HashSet::new();
+    diags.retain(|d| {
+        seen.insert((
+            format!("{:?}", d.code),
+            d.file.clone(),
+            d.line,
+            d.message.clone(),
+        ))
     });
 
     // Populate exact source-line snippets for diagnostics so AI agents can call `edit_file`
@@ -538,27 +660,348 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
         info_count,
         scope_count: index.scopes.len(),
         reference_count: index.references.len(),
-        scanned_files: index.scanned_files,
+        scanned_files: index
+            .focus_files
+            .as_ref()
+            .map_or(index.scanned_files, |s| s.len()),
         diagnostics: diags,
         snippets,
     }
+}
+
+fn parent_reaches(scopes: &BTreeMap<String, Scope>, start: &str, goal: &str) -> bool {
+    let mut cur = Some(start);
+    let mut depth = 0usize;
+    while let Some(id) = cur {
+        if id == goal {
+            return true;
+        }
+        if depth > scopes.len() {
+            break;
+        }
+        cur = scopes
+            .get(id)
+            .and_then(|s| s.explicit_parent.as_deref().or(s.parent.as_deref()));
+        depth += 1;
+    }
+    false
+}
+
+fn implements_reaches(scopes: &BTreeMap<String, Scope>, start: &str, goal: &str) -> bool {
+    if start == goal {
+        return true;
+    }
+    let mut visited: HashSet<&str> = HashSet::from([start]);
+    let mut stack: Vec<&str> = vec![start];
+    while let Some(cur) = stack.pop() {
+        if let Some(s) = scopes.get(cur) {
+            for imp in &s.implements {
+                if imp.target == goal {
+                    return true;
+                }
+                if visited.insert(imp.target.as_str()) {
+                    stack.push(imp.target.as_str());
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_container_kind(kind: &str) -> bool {
+    matches!(kind, "class" | "impl" | "struct" | "trait" | "interface")
+}
+
+/// Per-file view of AST symbols used to resolve calls lexically.
+#[derive(Default)]
+struct FileSymbols<'a> {
+    symbols: Vec<&'a AstSymbol>,
+    is_method: Vec<bool>,
+}
+
+impl<'a> FileSymbols<'a> {
+    fn new(symbols: Vec<&'a AstSymbol>) -> Self {
+        let is_method = symbols
+            .iter()
+            .enumerate()
+            .map(|(i, sym)| {
+                sym.kind == "method"
+                    || symbols
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, o)| {
+                            *j != i
+                                && o.start_line <= sym.start_line
+                                && sym.end_line <= o.end_line
+                                && (o.start_line, o.end_line) != (sym.start_line, sym.end_line)
+                        })
+                        .min_by_key(|(_, o)| o.end_line.saturating_sub(o.start_line))
+                        .is_some_and(|(_, o)| is_container_kind(&o.kind))
+            })
+            .collect();
+        Self { symbols, is_method }
+    }
+
+    fn innermost_method(&self, line: usize) -> Option<&'a AstSymbol> {
+        self.symbols
+            .iter()
+            .copied()
+            .filter(|sym| sym.kind == "method" && sym.start_line <= line && line <= sym.end_line)
+            .min_by_key(|sym| sym.end_line.saturating_sub(sym.start_line))
+    }
+
+    fn container_of(&self, sym: &AstSymbol) -> Option<&'a AstSymbol> {
+        self.symbols
+            .iter()
+            .copied()
+            .filter(|o| {
+                is_container_kind(&o.kind)
+                    && o.start_line <= sym.start_line
+                    && sym.end_line <= o.end_line
+                    && (o.start_line, o.end_line) != (sym.start_line, sym.end_line)
+            })
+            .min_by_key(|o| o.end_line.saturating_sub(o.start_line))
+    }
+
+    fn innermost_container(&self, line: usize) -> Option<&'a AstSymbol> {
+        self.symbols
+            .iter()
+            .copied()
+            .filter(|sym| {
+                is_container_kind(&sym.kind) && sym.start_line <= line && line <= sym.end_line
+            })
+            .min_by_key(|sym| sym.end_line.saturating_sub(sym.start_line))
+    }
+
+    /// Collects the base type name of `container` plus any same-file superclass chain (`c.owner`).
+    fn owner_chain(&self, container: &'a AstSymbol) -> HashSet<String> {
+        let mut chain = HashSet::new();
+        let mut cur_name = Some(type_base_name(&container.name).to_string());
+        let mut cur_sym = Some(container);
+        for _ in 0..8 {
+            let Some(name) = cur_name.take() else {
+                break;
+            };
+            if !chain.insert(name) {
+                break;
+            }
+            if let Some(next_base) = cur_sym.and_then(|s| s.owner.as_deref()) {
+                let base = type_base_name(next_base).to_string();
+                cur_sym = self
+                    .symbols
+                    .iter()
+                    .copied()
+                    .find(|o| is_container_kind(&o.kind) && type_base_name(&o.name) == base);
+                cur_name = Some(base);
+            }
+        }
+        chain
+    }
+
+    /// Non-method `fn`/`class` declarations named `name` (bare-name call targets).
+    fn free_defs<'s>(&'s self, name: &'s str) -> impl Iterator<Item = &'a AstSymbol> + 's {
+        self.symbols
+            .iter()
+            .zip(&self.is_method)
+            .filter(move |(sym, m)| {
+                !**m && sym.name == name && matches!(sym.kind.as_str(), "fn" | "class")
+            })
+            .map(|(sym, _)| *sym)
+    }
+
+    /// The AST symbol a Scope is bound to, and whether it is a method.
+    fn scope_symbol(&self, scope: &Scope) -> Option<(&'a AstSymbol, bool)> {
+        let name = scope.symbol_name.as_deref()?;
+        self.symbols
+            .iter()
+            .zip(&self.is_method)
+            .filter(|(sym, _)| {
+                (sym.name == name || sym.name.strip_prefix('#') == Some(name))
+                    && scope.span.start_line <= sym.start_line
+                    && sym.end_line <= scope.span.end_line
+            })
+            .min_by_key(|(sym, _)| sym.start_line)
+            .map(|(sym, m)| (*sym, *m))
+    }
+}
+
+/// Call-resolution facts about a candidate Scope.
+struct CandidateInfo {
+    is_method: bool,
+    owner: Option<String>,
+    container_base: Option<String>,
+    /// Normalized module/type/package names a qualifier may use to address this Scope.
+    names: HashSet<String>,
+}
+
+fn norm_ident(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn strip_call_and_index_args(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '[' => bracket += 1,
+            ']' => bracket = bracket.saturating_sub(1),
+            _ if paren == 0 && bracket == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn type_base_name(t: &str) -> &str {
+    let t = t.trim().trim_start_matches(['*', '&']);
+    t.split(['<', '[', ' ']).next().unwrap_or(t)
+}
+
+impl CandidateInfo {
+    fn build(scope: &Scope, syms: &FileSymbols<'_>, namespace: Option<&String>) -> Self {
+        let bound = syms.scope_symbol(scope);
+        let symbol = bound.map(|(sym, _)| sym);
+        let is_method = scope.kind == "method" || bound.is_some_and(|(_, m)| m);
+        let container_base = symbol
+            .and_then(|sym| syms.container_of(sym))
+            .map(|c| type_base_name(&c.name).to_string());
+        let owner = symbol
+            .and_then(|sym| sym.owner.clone())
+            .or_else(|| container_base.clone());
+        let mut raw_names: Vec<String> = scope.id.split('.').map(str::to_string).collect();
+        raw_names.pop();
+        let file_name = scope
+            .span
+            .file
+            .rsplit('/')
+            .next()
+            .unwrap_or(&scope.span.file);
+        raw_names.push(file_name.split('.').next().unwrap_or(file_name).to_string());
+        if !(is_method && owner.is_some())
+            && let Some((dir, _)) = scope.span.file.rsplit_once('/')
+        {
+            raw_names.push(dir.rsplit('/').next().unwrap_or(dir).to_string());
+        }
+        raw_names.extend(owner.clone());
+        raw_names.extend(namespace.cloned());
+        let names = raw_names.iter().map(|n| norm_ident(n)).collect();
+        CandidateInfo {
+            is_method,
+            owner,
+            container_base,
+            names,
+        }
+    }
+
+    fn addressed_by(&self, qualifier_seg: &str) -> bool {
+        let n = norm_ident(qualifier_seg);
+        !n.is_empty() && self.names.contains(&n)
+    }
+}
+
+fn parent_dir(file: &str) -> &str {
+    file.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+enum Qualifier<'q> {
+    None { from_module_path: bool },
+    SelfLike,
+    Named(&'q str),
+}
+
+/// Normalizes call qualifiers: Rust `crate::`/`super::`/`self::` paths are module-relative and
+/// `Self::` / Python `super()` / `this` / `cls` / ES `#private` address the enclosing type.
+fn classify_qualifier(call: &DetectedCall) -> Qualifier<'_> {
+    if call.short_name.starts_with('#') {
+        return Qualifier::SelfLike;
+    }
+    let Some(q) = call.qualifier.as_deref() else {
+        return Qualifier::None {
+            from_module_path: false,
+        };
+    };
+    if matches!(q, "self" | "this" | "cls" | "Self" | "super()") {
+        return Qualifier::SelfLike;
+    }
+    if call.callee_text.contains("::") {
+        let mut rest = q;
+        let mut stripped_rel = false;
+        loop {
+            if let Some((head, tail)) = rest.split_once("::") {
+                if matches!(head, "crate" | "super" | "self") {
+                    rest = tail;
+                    stripped_rel = true;
+                    continue;
+                }
+            } else if matches!(rest, "crate" | "super" | "self") {
+                return Qualifier::None {
+                    from_module_path: true,
+                };
+            }
+            break;
+        }
+        if rest.is_empty() {
+            return Qualifier::None {
+                from_module_path: stripped_rel,
+            };
+        }
+        if rest == "Self" {
+            return Qualifier::SelfLike;
+        }
+        return Qualifier::Named(rest);
+    }
+    Qualifier::Named(q)
 }
 
 fn check_ast_calls(
     index: &ProjectIndex,
     cfg: &MelaConfig,
     strict: bool,
+    ignored_spans_by_file: &HashMap<&str, Vec<(usize, usize)>>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    // Map function/symbol short_name -> candidate project Scopes
     let mut symbol_to_scopes: HashMap<String, Vec<&Scope>> = HashMap::new();
     for scope in index.scopes.values() {
         if let Some(sym) = &scope.symbol_name
-            && matches!(scope.kind.as_str(), "fn" | "method" | "unit")
+            && matches!(scope.kind.as_str(), "fn" | "method" | "unit" | "class")
         {
             symbol_to_scopes.entry(sym.clone()).or_default().push(scope);
         }
     }
+    let ref_pairs: HashSet<(&str, &str)> = index
+        .references
+        .iter()
+        .filter_map(|r| Some((r.source_scope.as_deref()?, r.target.as_str())))
+        .collect();
+    let mut grouped: HashMap<&str, Vec<&AstSymbol>> = HashMap::new();
+    for sym in &index.symbols {
+        grouped.entry(sym.file.as_str()).or_default().push(sym);
+    }
+    let symbols_by_file: HashMap<&str, FileSymbols<'_>> = grouped
+        .into_iter()
+        .map(|(f, syms)| (f, FileSymbols::new(syms)))
+        .collect();
+    let empty = FileSymbols::default();
+    let file_syms = |f: &str| symbols_by_file.get(f).unwrap_or(&empty);
+    let infos: HashMap<&str, CandidateInfo> = symbol_to_scopes
+        .values()
+        .flatten()
+        .map(|s| {
+            let info = CandidateInfo::build(
+                s,
+                file_syms(&s.span.file),
+                index.file_namespaces.get(&s.span.file),
+            );
+            (s.id.as_str(), info)
+        })
+        .collect();
+    let info = |s: &Scope| &infos[s.id.as_str()];
 
     for call in &index.calls {
         let Some(caller_id) = &call.enclosing_scope else {
@@ -568,99 +1011,158 @@ fn check_ast_calls(
             continue;
         };
 
-        // Check ignore lists
-        if cfg
-            .validation
-            .ignore_calls
-            .iter()
-            .any(|ig| ig == &call.short_name || ig == &call.callee_text)
+        // Suppress calls inside `@scope.ignore` symbol spans unless governed by a narrower `@scope`
+        if let Some(spans) = ignored_spans_by_file.get(call.file.as_str())
+            && spans.iter().any(|(ig_start, ig_end)| {
+                *ig_start <= call.line
+                    && call.line <= *ig_end
+                    && !(caller_scope.boundary_style != BoundaryStyle::WholeFile
+                        && caller_scope.span.start_line >= *ig_start
+                        && caller_scope.span.end_line <= *ig_end)
+            })
         {
+            continue;
+        }
+
+        // Check ignore lists (`::`-qualified calls like `Type::new()` are not silenced by bare `"new"`)
+        let bare_short = call
+            .short_name
+            .strip_prefix('#')
+            .unwrap_or(&call.short_name);
+        let is_assoc_path = call.callee_text.contains("::");
+        if cfg.validation.ignore_calls.iter().any(|ig| {
+            ig == &call.callee_text
+                || (!is_assoc_path && (ig == &call.short_name || ig == bare_short))
+        }) {
             continue;
         }
         if caller_scope
             .ignored_calls
             .iter()
-            .any(|ig| ig == &call.short_name || ig == &call.callee_text)
+            .any(|ig| ig == &call.short_name || ig == bare_short || ig == &call.callee_text)
         {
             continue;
         }
 
-        let Some(candidates) = symbol_to_scopes.get(&call.short_name) else {
+        let Some(candidates) = symbol_to_scopes.get(&call.short_name).or_else(|| {
+            call.short_name
+                .starts_with('#')
+                .then(|| symbol_to_scopes.get(bare_short))
+                .flatten()
+        }) else {
             continue;
         };
 
-        // Narrow candidates using qualifier if available (e.g. `auth.verify_token` or `auth::verify_token`)
         let mut receiver_unmatched = false;
-        let narrowed: Vec<&Scope> = if let Some(qual) = &call.qualifier {
-            if qual == "self" || qual == "this" || qual == "cls" {
+        let go_owner = call
+            .qualifier
+            .as_deref()
+            .filter(|_| call.file.ends_with(".go"))
+            .and_then(|q| {
+                let m = file_syms(&call.file).innermost_method(call.line)?;
+                (m.receiver.as_deref() == Some(q)).then_some(m.owner.as_deref()?)
+            });
+        let qualifier = if go_owner.is_some() {
+            Qualifier::SelfLike
+        } else {
+            classify_qualifier(call)
+        };
+        let narrowed: Vec<&Scope> = match qualifier {
+            Qualifier::SelfLike if go_owner.is_some() => candidates
+                .iter()
+                .copied()
+                .filter(|s| {
+                    parent_dir(&s.span.file) == parent_dir(&call.file)
+                        && info(s).is_method
+                        && info(s).owner.as_deref() == go_owner
+                })
+                .collect(),
+            Qualifier::SelfLike => {
+                let syms = file_syms(&call.file);
                 let same_file: Vec<&Scope> = candidates
                     .iter()
                     .copied()
                     .filter(|s| s.span.file == call.file)
                     .collect();
-                // Narrow further to methods of the same enclosing AST class/impl/struct or dot-namespace prefix
-                let enclosing_container = index
-                    .symbols
-                    .iter()
-                    .filter(|sym| {
-                        sym.file == call.file
-                            && matches!(
-                                sym.kind.as_str(),
-                                "class" | "impl" | "struct" | "trait" | "interface"
-                            )
-                            && sym.start_line <= call.line
-                            && call.line <= sym.end_line
-                    })
-                    .min_by_key(|sym| sym.end_line.saturating_sub(sym.start_line));
-                let class_prefix = caller_scope
-                    .parent
-                    .as_deref()
-                    .or_else(|| caller_id.rsplit_once('.').map(|(p, _)| p))
-                    .unwrap_or(caller_id.as_str());
-                let same_owner: Vec<&Scope> = same_file
-                    .iter()
-                    .copied()
-                    .filter(|s| {
-                        let in_same_ast_container = enclosing_container.is_some_and(|c| {
-                            s.span.start_line >= c.attr_start_line.min(c.start_line)
-                                && s.span.end_line <= c.end_line
+                if let Some(c) = syms.innermost_container(call.line) {
+                    let owners = syms.owner_chain(c);
+                    let class_prefix = (caller_scope.boundary_style != BoundaryStyle::WholeFile)
+                        .then(|| {
+                            caller_scope
+                                .parent
+                                .as_deref()
+                                .or_else(|| caller_id.rsplit_once('.').map(|(p, _)| p))
+                                .unwrap_or(caller_id.as_str())
                         });
-                        in_same_ast_container
-                            || s.id == class_prefix
-                            || s.id.starts_with(&format!("{class_prefix}."))
-                            || s.parent.as_deref() == Some(class_prefix)
-                    })
-                    .collect();
-                if same_owner.is_empty() {
                     same_file
+                        .into_iter()
+                        .filter(|s| {
+                            let in_owner = info(s)
+                                .container_base
+                                .as_ref()
+                                .is_some_and(|cb| owners.contains(cb));
+                            let by_prefix = info(s).container_base.is_none()
+                                && class_prefix.is_some_and(|cp| {
+                                    s.id == cp
+                                        || s.id.starts_with(&format!("{cp}."))
+                                        || s.parent.as_deref() == Some(cp)
+                                });
+                            in_owner || by_prefix
+                        })
+                        .collect()
                 } else {
-                    same_owner
+                    same_file
                 }
-            } else {
-                let last_seg = qual
+            }
+            Qualifier::Named(qual) => {
+                let stripped_qual = strip_call_and_index_args(qual);
+                let last_seg = stripped_qual
                     .rsplit([':', '.'])
                     .find(|seg| !seg.is_empty())
-                    .unwrap_or(qual)
-                    .to_ascii_lowercase();
+                    .unwrap_or(&stripped_qual);
                 let matched: Vec<&Scope> = candidates
                     .iter()
                     .copied()
-                    .filter(|s| {
-                        s.id.to_ascii_lowercase().contains(&last_seg)
-                            || s.span.file.to_ascii_lowercase().contains(&last_seg)
-                    })
+                    .filter(|s| info(s).addressed_by(last_seg))
                     .collect();
                 if matched.is_empty() {
-                    // Per §6.2 & §11: do NOT falsely assume an arbitrary receiver variable
-                    // (e.g. `dict.get()`, `buf.write()`) calls an unrelated module's Scope.
                     receiver_unmatched = true;
                     candidates.clone()
                 } else {
                     matched
                 }
             }
-        } else {
-            candidates.clone()
+            Qualifier::None { from_module_path } => {
+                let syms = file_syms(&call.file);
+                let is_go = call.file.ends_with(".go");
+                let reachable: Vec<&Scope> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|s| !info(s).is_method)
+                    .filter(|s| !is_go || parent_dir(&s.span.file) == parent_dir(&call.file))
+                    .collect();
+                let shadowed = !from_module_path
+                    && syms.free_defs(&call.short_name).any(|sym| {
+                        !reachable.iter().any(|s| {
+                            s.span.file == call.file
+                                && s.span.start_line <= sym.start_line
+                                && sym.end_line <= s.span.end_line
+                        })
+                    });
+                if shadowed {
+                    continue;
+                }
+                let same_file: Vec<&Scope> = reachable
+                    .iter()
+                    .copied()
+                    .filter(|s| s.span.file == call.file)
+                    .collect();
+                if !from_module_path && !same_file.is_empty() {
+                    same_file
+                } else {
+                    reachable
+                }
+            }
         };
 
         // Exclude direct recursive self-call
@@ -675,19 +1177,20 @@ fn check_ast_calls(
 
         if non_self.len() == 1 && !receiver_unmatched {
             let target = non_self[0];
-            let has_ref = index.references.iter().any(|r| {
-                r.source_scope.as_deref() == Some(caller_id.as_str()) && r.target == target.id
-            });
+            if cfg
+                .validation
+                .ignore_calls
+                .iter()
+                .any(|ig| ig == &target.id)
+                || caller_scope.ignored_calls.iter().any(|ig| ig == &target.id)
+            {
+                continue;
+            }
+            let has_ref = ref_pairs.contains(&(caller_id.as_str(), target.id.as_str()));
             if !has_ref {
                 let sev = match cfg.validation.unreferenced_call_severity {
                     RuleSeverity::Error => Severity::Error,
-                    RuleSeverity::Warning => {
-                        if strict {
-                            Severity::Error
-                        } else {
-                            Severity::Warning
-                        }
-                    }
+                    RuleSeverity::Warning => Severity::Warning,
                     RuleSeverity::Off => continue,
                 };
                 diags.push(Diagnostic {
@@ -701,16 +1204,16 @@ fn check_ast_calls(
                     line: Some(call.line),
                     scope_id: Some(caller_id.clone()),
                     hint: Some(format!(
-                        "Add `@ref default {} {}` (or full `@ref` with call Intent)",
-                        target.id, target.computed_hash
+                        "Add `@ref default {} {}` (or `@ref.ignore {} : <reason>` if intentional)",
+                        target.id, target.computed_hash, target.id
                     )),
                 });
             }
         } else if (!receiver_unmatched && strict) || cfg.validation.report_unresolved_calls {
-            // Check if any candidate is already referenced by this caller Scope (header or inline)
-            let already_disambiguated = index.references.iter().any(|r| {
-                r.source_scope.as_deref() == Some(caller_id.as_str())
-                    && non_self.iter().any(|cand| cand.id == r.target)
+            let already_disambiguated = non_self.iter().any(|cand| {
+                ref_pairs.contains(&(caller_id.as_str(), cand.id.as_str()))
+                    || caller_scope.ignored_calls.iter().any(|ig| ig == &cand.id)
+                    || cfg.validation.ignore_calls.iter().any(|ig| ig == &cand.id)
             });
             if !already_disambiguated {
                 let cand_ids = non_self
@@ -718,13 +1221,21 @@ fn check_ast_calls(
                     .map(|s| s.id.as_str())
                     .collect::<Vec<_>>()
                     .join(", ");
+                let message = if receiver_unmatched {
+                    format!(
+                        "call `{}` in `{}` has an unresolved receiver and could match Scopes: [{cand_ids}]",
+                        call.callee_text, caller_id
+                    )
+                } else {
+                    format!(
+                        "ambiguous call `{}` in `{}` could match multiple Scopes: [{cand_ids}]",
+                        call.callee_text, caller_id
+                    )
+                };
                 diags.push(Diagnostic {
                     severity: Severity::Info,
                     code: DiagnosticCode::UnresolvedCall,
-                    message: format!(
-                        "ambiguous call `{}` in `{}` could match multiple Scopes: [{cand_ids}]",
-                        call.callee_text, caller_id
-                    ),
+                    message,
                     file: Some(call.file.clone()),
                     line: Some(call.line),
                     scope_id: Some(caller_id.clone()),

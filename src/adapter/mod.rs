@@ -1,10 +1,10 @@
 // @scope.file adapter.dispatch
-// @hash sha256:a9a4293cbb611c34
+// @hash sha256:2d0dc158899d9c8c
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default adapter.treesitter sha256:74d154a60ed79e27
-// @ref default adapter.zero sha256:4606ada5b1415353
-// @ref default core.config sha256:878dc45e40321814
-// @ref default core.model sha256:d87ebfec75cd5120
+// @ref default adapter.treesitter sha256:fefb8b28101218b5
+// @ref default adapter.zero sha256:8153025ab964885c
+// @ref default core.config sha256:a16cd841c0aa6f06
+// @ref default core.model sha256:16705db21c844f26
 // Dispatches file analysis between Tree-sitter language adapters and `zero` mode.
 
 pub mod treesitter;
@@ -24,6 +24,8 @@ pub struct AdapterAnalysis {
     pub symbols: Vec<AstSymbol>,
     pub calls: Vec<DetectedCall>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Declared package/namespace of the file (Go `package` clause).
+    pub namespace: Option<String>,
 }
 
 pub fn compute_literal_ranges(
@@ -216,7 +218,7 @@ fn bind_scopes_to_symbols(
                         sym.start_line > scope.header_end_line
                             && sym.end_line <= scope.span.end_line
                     })
-                    .find(|sym| sym.name == id_tail)
+                    .find(|sym| sym.name == id_tail || sym.name.strip_prefix('#') == Some(id_tail))
                     .or_else(|| {
                         let mut inner = symbols.iter().filter(|sym| {
                             sym.start_line > scope.header_end_line
@@ -240,6 +242,42 @@ fn bind_scopes_to_symbols(
             BoundaryStyle::WholeFile => {}
         }
     }
+}
+
+pub fn bind_ignored_lines_to_symbols(
+    rel_path: &str,
+    source: &str,
+    scopes: &[Scope],
+    symbols: &[AstSymbol],
+    ignored_lines: &[usize],
+) -> Vec<(usize, usize)> {
+    if ignored_lines.is_empty() || symbols.is_empty() {
+        return Vec::new();
+    }
+    let lines = split_lines_with_offsets(source);
+    let syntax = CommentSyntax::for_path(rel_path);
+    let scope_starts: Vec<usize> = scopes.iter().map(|s| s.span.start_line).collect();
+    let mut spans = Vec::new();
+    for &ig_line in ignored_lines {
+        if let Some(sym) = symbols
+            .iter()
+            .filter(|sym| {
+                sym.start_line > ig_line
+                    && gap_has_no_other_scope_or_code(
+                        &lines,
+                        syntax,
+                        &scope_starts,
+                        ig_line,
+                        sym.attr_start_line.min(sym.start_line),
+                        sym.start_line,
+                    )
+            })
+            .min_by_key(|sym| (sym.start_line, std::cmp::Reverse(sym.end_line)))
+        {
+            spans.push((sym.attr_start_line.min(sym.start_line), sym.end_line));
+        }
+    }
+    spans
 }
 
 fn gap_has_no_other_scope_or_code(

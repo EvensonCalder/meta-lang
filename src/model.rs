@@ -1,5 +1,5 @@
 // @scope.file core.model
-// @hash sha256:d87ebfec75cd5120
+// @hash sha256:16705db21c844f26
 // @implements spec.architecture sha256:3a03da38dcefa943
 // Shared domain types (`Scope`, `Reference`, `GraphEdge`, `Diagnostic`, `Span`).
 
@@ -121,6 +121,12 @@ pub struct AstSymbol {
     pub end_line: usize,
     pub start_byte: usize,
     pub end_byte: usize,
+    /// Go method receiver variable name (e.g. `mx` in `func (mx *Mux) f()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
+    /// Go method receiver type name (e.g. `Mux`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,8 +187,11 @@ pub enum DiagnosticCode {
     RefHashMissing,
     RefTargetNotFound,
     RefHashStale,
+    ParentTargetNotFound,
+    ParentCycle,
     ImplementsTargetNotFound,
     ImplementsHashStale,
+    ImplementsCycle,
     UnreferencedCall,
     UnresolvedCall,
     ExternalDepMismatch,

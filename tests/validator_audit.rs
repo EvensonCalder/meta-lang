@@ -1,0 +1,775 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use tempfile::TempDir;
+
+use meta_lang::config::{MelaConfig, RequireFnScope, RuleSeverity};
+use meta_lang::hash::rewrite_scope_hashes_in_source;
+use meta_lang::index::ProjectIndex;
+use meta_lang::model::{DiagnosticCode, Severity};
+use meta_lang::validator::validate_project;
+
+fn write_all_scope_hashes(root: &Path, cfg: &MelaConfig) {
+    let index = ProjectIndex::build(root, &[], cfg).unwrap();
+    let mut by_file: std::collections::BTreeMap<String, Vec<&meta_lang::model::Scope>> =
+        std::collections::BTreeMap::new();
+    for s in index.scopes.values() {
+        by_file.entry(s.span.file.clone()).or_default().push(s);
+    }
+    for (rel, scopes) in by_file {
+        let p = root.join(rel);
+        let src = fs::read_to_string(&p).unwrap();
+        let (updated, count) = rewrite_scope_hashes_in_source(&src, &scopes);
+        if count > 0 {
+            fs::write(&p, updated).unwrap();
+        }
+    }
+}
+
+#[test]
+fn ts_new_expression_es_private_methods_optional_chaining_and_strict_warning_rule() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("errors.ts"),
+        r#"// @scope errors.ResponseSizeError
+// @hash pending
+// Raised when response body exceeds configured maxBytes limit.
+export class ResponseSizeError extends Error {
+    constructor(limit: number) {
+        super(`Exceeded ${limit}`);
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("Ky.ts"),
+        r#"import {ResponseSizeError} from './errors.js';
+
+export class Ky {
+    static create(limit: number): Promise<string> {
+        // @scope core.Ky.create
+        // @hash pending
+        // Instantiate Ky client and race body read against timeout.
+        function runCreate(): Promise<string> {
+            const ky = new Ky();
+            return ky
+                .#raceBodyRead(limit);
+        }
+        return runCreate();
+    }
+
+    // @scope core.Ky.getEffectiveTimeout
+    // @hash pending
+    // Resolve active per-request timeout budget.
+    #getEffectiveTimeout(): number {
+        return 1000;
+    }
+
+    // @scope.begin core.Ky.raceBodyRead kind=method
+    // @hash pending
+    // Enforce timeout and response size limits while streaming body.
+    async #raceBodyRead(limit: number): Promise<string> {
+        const t = this?.#getEffectiveTimeout();
+        if (t > limit) {
+            throw new ResponseSizeError(limit);
+        }
+        return 'ok';
+    }
+    // @scope.end core.Ky.raceBodyRead
+}
+"#,
+    )
+    .unwrap();
+
+    // Default config: `unreferenced_call_severity` is `Warning` and stays `Warning` under `--strict`
+    let cfg_default = MelaConfig::default();
+    assert_eq!(
+        cfg_default.validation.unreferenced_call_severity,
+        RuleSeverity::Warning
+    );
+    write_all_scope_hashes(root, &cfg_default);
+
+    let idx = ProjectIndex::build(root, &[], &cfg_default).unwrap();
+    let rep_strict = validate_project(&idx, &cfg_default, true);
+    assert!(
+        rep_strict.valid,
+        "default Warning severity must NOT fail --strict: {rep_strict:?}"
+    );
+    assert_eq!(rep_strict.error_count, 0);
+
+    let unref: Vec<_> = rep_strict
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnreferencedCall)
+        .collect();
+    assert_eq!(
+        unref.len(),
+        3,
+        "expected 3 unreferenced calls (ky.#raceBodyRead, this?.#getEffectiveTimeout, new ResponseSizeError): {unref:?}"
+    );
+    assert!(unref.iter().all(|d| d.severity == Severity::Warning));
+    assert!(
+        unref
+            .iter()
+            .all(|d| d.hint.as_deref().is_some_and(|h| h.contains("@ref.ignore"))),
+        "hint should advertise @ref.ignore escape hatch: {unref:?}"
+    );
+
+    // Explicit `unreferenced_call_severity = "error"` promotes UnreferencedCall to Error
+    let mut cfg_err = cfg_default.clone();
+    cfg_err.validation.unreferenced_call_severity = RuleSeverity::Error;
+    let rep_err = validate_project(&idx, &cfg_err, true);
+    assert!(!rep_err.valid);
+    assert_eq!(rep_err.error_count, 3);
+
+    // Silencing by target Scope ID with `: <reason>` prose must ignore only that target
+    let ky_src = fs::read_to_string(root.join("Ky.ts")).unwrap().replace(
+        "throw new ResponseSizeError(limit);",
+        "// @ref.ignore errors.ResponseSizeError : surfaced to caller catch handler\n            throw new ResponseSizeError(limit);",
+    );
+    fs::write(root.join("Ky.ts"), ky_src).unwrap();
+    write_all_scope_hashes(root, &cfg_err);
+
+    let idx2 = ProjectIndex::build(root, &[], &cfg_err).unwrap();
+    let rep2 = validate_project(&idx2, &cfg_err, true);
+    assert_eq!(
+        rep2.error_count, 2,
+        "expected ResponseSizeError to be silenced by `@ref.ignore <target_id> : <reason>`: {rep2:?}"
+    );
+}
+
+#[test]
+fn go_custom_receiver_cross_package_and_interface_non_collision() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("middleware")).unwrap();
+
+    fs::write(
+        root.join("context.go"),
+        r#"package chi
+
+type Context struct{}
+
+// @scope context.route_context
+// @hash pending
+// Extractchi routing Context from request context.
+func RouteContext(ctx any) *Context {
+    return &Context{}
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("chain.go"),
+        r#"package chi
+
+type ChainHandler struct{}
+
+func Chain(middlewares ...any) ChainHandler {
+    return ChainHandler{}
+}
+
+// @scope chain.handler
+// @hash pending
+// Wrap terminal endpoint handler with middleware chain.
+func (c ChainHandler) Handler(h any) any {
+    return h
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("mux.go"),
+        r#"package chi
+
+type Handler interface {
+    ServeHTTP(w any, r any)
+}
+
+type Mux struct {
+    middlewares []any
+}
+
+// @scope mux.handle
+// @hash pending
+// Register route pattern onto routing trie.
+func (mx *Mux) handle(pattern string, h Handler) {}
+
+// @scope mux.serve_http
+// @hash pending
+// Dispatch incoming HTTP request through Mux routing table.
+func (mx *Mux) ServeHTTP(w any, r any) {}
+
+// @scope mux.mount
+// @hash pending
+// Mount sub-router under path prefix and wrap with middleware stack.
+func (mx *Mux) Mount(pattern string, h Handler) {
+    _ = Chain(mx.middlewares...).Handler(h)
+    mx.handle(pattern, h)
+    h.ServeHTTP(nil, nil)
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("middleware/strip.go"),
+        r#"package middleware
+
+import "example.com/chi"
+
+type Handler interface {
+    ServeHTTP(w any, r any)
+}
+
+// @scope middleware.strip_slashes
+// @hash pending
+// Trim trailing slash on RoutePath before forwarding to next handler.
+func StripSlashes(next Handler, r any) {
+    _ = chi.RouteContext(r)
+    next.ServeHTTP(nil, r)
+}
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = MelaConfig::default();
+    cfg.validation.unreferenced_call_severity = RuleSeverity::Error;
+    write_all_scope_hashes(root, &cfg);
+
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+
+    let unref: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnreferencedCall)
+        .collect();
+    assert_eq!(
+        unref.len(),
+        3,
+        "expected mx.handle, Chain(...).Handler, and chi.RouteContext (NOT h.ServeHTTP or next.ServeHTTP): {rep:?}"
+    );
+    assert!(unref.iter().any(|d| d.message.contains("mux.handle")));
+    assert!(unref.iter().any(|d| d.message.contains("chain.handler")));
+    assert!(
+        unref
+            .iter()
+            .any(|d| d.message.contains("context.route_context"))
+    );
+    assert!(
+        !rep.diagnostics
+            .iter()
+            .any(|d| d.message.contains("ServeHTTP")),
+        "interface calls h.ServeHTTP / next.ServeHTTP must not trigger false diagnostics: {rep:?}"
+    );
+
+    // Add the 3 true `@ref`s and verify `--strict` passes with 0 errors, 0 warnings, 0 info
+    let h_handle = idx.scopes["mux.handle"].computed_hash.clone();
+    let h_chain = idx.scopes["chain.handler"].computed_hash.clone();
+    let h_rctx = idx.scopes["context.route_context"].computed_hash.clone();
+
+    let mux_updated = fs::read_to_string(root.join("mux.go")).unwrap().replace(
+        "// @scope mux.mount\n",
+        &format!(
+            "// @scope mux.mount\n// @ref default mux.handle {h_handle}\n// @ref default chain.handler {h_chain}\n"
+        ),
+    );
+    fs::write(root.join("mux.go"), mux_updated).unwrap();
+
+    let strip_updated = fs::read_to_string(root.join("middleware/strip.go"))
+        .unwrap()
+        .replace(
+            "// @scope middleware.strip_slashes\n",
+            &format!(
+                "// @scope middleware.strip_slashes\n// @ref default context.route_context {h_rctx}\n"
+            ),
+        );
+    fs::write(root.join("middleware/strip.go"), strip_updated).unwrap();
+    write_all_scope_hashes(root, &cfg);
+
+    let idx_clean = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep_clean = validate_project(&idx_clean, &cfg, true);
+    assert!(rep_clean.valid, "expected clean chi check: {rep_clean:?}");
+    assert_eq!(rep_clean.error_count, 0);
+    assert_eq!(rep_clean.warning_count, 0);
+    assert_eq!(rep_clean.info_count, 0);
+}
+
+#[test]
+fn rust_self_qualified_new_trait_call_multiline_attr_and_visibility() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("auth.rs"),
+        r#"// @scope auth.verify
+// @hash pending
+// Validate signature with multi-line attribute above doc comments.
+#[allow(
+    clippy::needless_pass_by_value,
+    unused_variables,
+)]
+/// Verifies caller token.
+/// Rejects empty tokens.
+pub fn verify(tok: &str) -> bool {
+    !tok.is_empty()
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("store.rs"),
+        r#"mod external_unloaded;
+
+pub trait Backend {
+    fn sig_only(&self);
+    type Output;
+
+    // @scope store.Backend.flush
+    // @hash pending
+    // Flush buffered backend state.
+    fn flush(&self) {}
+}
+
+pub union RawWord {
+    pub u: u64,
+    pub i: i64,
+}
+
+macro_rules! noop_mac {
+    () => {};
+}
+
+pub struct Store<T>(pub T);
+
+impl<T: Default> Store<T> {
+    // @scope store.Store.new
+    // @hash pending
+    // Construct an initialized generic Store.
+    pub fn new() -> Self {
+        Self(T::default())
+    }
+
+    pub(self) fn private_to_mod(&self) {}
+}
+
+impl<T: Default> Backend for Store<T> {
+    type Output = u64;
+    fn sig_only(&self) {}
+}
+
+impl<T: Default> Store<T> {
+    // @scope store.Store.reset_and_flush
+    // @hash pending
+    // Rebuild Store via Self::new, flush trait, and verify auth token.
+    pub fn reset_and_flush(&self, tok: &str) -> Self {
+        fn verify(_local_shadow: &str) -> bool {
+            true
+        }
+        let _ = verify(tok);
+        let _ = crate::auth::verify(tok);
+        <Self as Backend>::flush(self);
+        Self::only_on_unrelated();
+        Self::new()
+    }
+}
+
+pub struct Unrelated;
+
+impl Unrelated {
+    // @scope store.Unrelated.only_on_unrelated
+    // @hash pending
+    // Method belonging to a completely separate struct in the same file.
+    pub fn only_on_unrelated() {}
+}
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = MelaConfig::default();
+    cfg.scope.require_fn_scope = RequireFnScope::Public;
+    cfg.validation.unreferenced_call_severity = RuleSeverity::Error;
+    write_all_scope_hashes(root, &cfg);
+
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+
+    assert!(
+        !rep.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::HeaderScopeUnbound),
+        "multi-line #[allow(...)] above /// doc comments must not cause HeaderScopeUnbound: {rep:?}"
+    );
+    assert!(
+        !rep.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::MissingFnScope
+                && d.message.contains("private_to_mod")),
+        "pub(self) fn must not be treated as public for MissingFnScope: {rep:?}"
+    );
+
+    let unref: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnreferencedCall)
+        .collect();
+    assert_eq!(
+        unref.len(),
+        3,
+        "expected crate::auth::verify, <Self as Backend>::flush, and Self::new (NOT Unrelated::only_on_unrelated): {unref:?}"
+    );
+    assert!(unref.iter().any(|d| d.message.contains("auth.verify")));
+    assert!(
+        unref
+            .iter()
+            .any(|d| d.message.contains("store.Backend.flush"))
+    );
+    assert!(unref.iter().any(|d| d.message.contains("store.Store.new")));
+    assert!(
+        !unref
+            .iter()
+            .any(|d| d.message.contains("only_on_unrelated")),
+        "Self:: inside impl Store must never fall back to impl Unrelated: {unref:?}"
+    );
+}
+
+#[test]
+fn scope_ignore_handles_long_doc_comments_single_symbol_and_file_scope_suppression() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("lib.rs"),
+        r#"// @scope.file svc.module
+// @hash pending
+// Core service module with whole-file governance.
+
+// @scope svc.audit
+// @hash pending
+// Record security audit event.
+pub fn audit() {}
+
+// @scope.ignore
+/// Doc comment line 1.
+/// Doc comment line 2.
+/// Doc comment line 3.
+/// Doc comment line 4.
+/// Doc comment line 5.
+pub fn documented_helper() {
+    audit();
+}
+
+// @scope.ignore
+pub fn one_liner_ignored() {}
+pub fn adjacent_unannotated_public() {}
+
+// @scope.ignore
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_test_calls_audit_freely() {
+        audit();
+    }
+
+    // @scope svc.tests.explicit_governed
+    // @hash pending
+    // Explicitly scoped helper inside ignored mod must still be checked.
+    fn explicit_governed() {
+        audit();
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = MelaConfig::default();
+    cfg.scope.require_fn_scope = RequireFnScope::Public;
+    cfg.validation.unreferenced_call_severity = RuleSeverity::Error;
+    write_all_scope_hashes(root, &cfg);
+
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+
+    let missing_fn: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::MissingFnScope)
+        .collect();
+    assert_eq!(
+        missing_fn.len(),
+        1,
+        "only `adjacent_unannotated_public` should trigger MissingFnScope: {missing_fn:?}"
+    );
+    assert!(
+        missing_fn[0]
+            .message
+            .contains("adjacent_unannotated_public")
+    );
+
+    let unref: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnreferencedCall)
+        .collect();
+    assert_eq!(
+        unref.len(),
+        1,
+        "calls in @scope.ignore symbols must be suppressed except narrower explicit @scope: {unref:?}"
+    );
+    assert_eq!(
+        unref[0].scope_id.as_deref(),
+        Some("svc.tests.explicit_governed")
+    );
+}
+
+#[test]
+fn glob_normalization_focus_files_and_directory_pruning_work() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("src/tests")).unwrap();
+    fs::create_dir_all(root.join("src/vendor")).unwrap();
+
+    // Broken scopes inside excluded `src/tests/` (trailing slash) and `src\vendor\**` (backslash)
+    fs::write(
+        root.join("src/tests/bad.py"),
+        "# @scope bad.t\n# @ref missing.x sha256:0000\ndef t(): pass\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/vendor/bad2.py"),
+        "# @scope bad.v\n# @ref missing.y sha256:0000\ndef v(): pass\n",
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("src/callee.py"),
+        r#"# @scope core.callee
+# @hash pending
+# Compute canonical digest.
+def callee() -> int:
+    return 1
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = MelaConfig::default();
+    cfg.project.include = vec!["./src/**".to_string()];
+    cfg.project.exclude = vec!["./src/tests/".to_string(), ".\\src\\vendor\\**".to_string()];
+    write_all_scope_hashes(root, &cfg);
+
+    let idx0 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let callee_hash = idx0.scopes["core.callee"].computed_hash.clone();
+
+    fs::write(
+        root.join("src/caller.py"),
+        format!(
+            r#"# @scope core.caller
+# @hash pending
+# @ref default core.callee {callee_hash}
+# Delegate to core.callee across files.
+def caller() -> int:
+    return callee()
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/unfocused_broken.py"),
+        "# @scope core.broken\n# @hash pending\n# @ref nonexistent.target sha256:1234567890abcdef\n# Broken.\ndef b(): pass\n",
+    )
+    .unwrap();
+    write_all_scope_hashes(root, &cfg);
+
+    // Focused check on `src/caller.py` must still resolve `core.callee` in `src/callee.py`,
+    // while omitting diagnostics from `src/unfocused_broken.py`!
+    let idx_focused = ProjectIndex::build(root, &[PathBuf::from("src/caller.py")], &cfg).unwrap();
+    assert!(!idx_focused.scopes.contains_key("bad.t"));
+    assert!(!idx_focused.scopes.contains_key("bad.v"));
+    let rep_focused = validate_project(&idx_focused, &cfg, true);
+    assert!(
+        rep_focused.valid,
+        "focused file check must resolve cross-file @ref and filter unfocused errors: {rep_focused:?}"
+    );
+}
+
+#[test]
+fn parent_existence_parent_cycles_and_implements_cycles_are_reported() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("graph_hygiene.py"),
+        r#"# @scope orphan.child
+# @hash pending
+# @parent missing.parent
+# Scope declaring a nonexistent @parent.
+def orphan():
+    pass
+
+# @scope cyc.p1
+# @hash pending
+# @parent cyc.p2
+# First half of @parent cycle.
+def p1():
+    pass
+
+# @scope cyc.p2
+# @hash pending
+# @parent cyc.p1
+# Second half of @parent cycle.
+def p2():
+    pass
+
+# @scope spec.self_imp
+# @hash pending
+# @implements spec.self_imp
+# Scope that @implements itself.
+def self_imp():
+    pass
+
+# @scope spec.a
+# @hash pending
+# @implements spec.b
+# Mutual @implements cycle A -> B.
+def a():
+    pass
+
+# @scope spec.b
+# @hash pending
+# @implements spec.a
+# Mutual @implements cycle B -> A.
+def b():
+    pass
+"#,
+    )
+    .unwrap();
+
+    let cfg = MelaConfig::default();
+    write_all_scope_hashes(root, &cfg);
+
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+    assert!(!rep.valid);
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ParentTargetNotFound
+                && d.scope_id.as_deref() == Some("orphan.child")),
+        "expected ParentTargetNotFound: {rep:?}"
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ParentCycle),
+        "expected ParentCycle: {rep:?}"
+    );
+    let imp_cycles: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::ImplementsCycle)
+        .collect();
+    assert_eq!(
+        imp_cycles.len(),
+        3,
+        "expected self-@implements + both edges of A<->B cycle: {imp_cycles:?}"
+    );
+}
+
+#[test]
+fn requirements_txt_two_char_operators_pep503_dots_and_non_semver_npm_specs() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("requirements.txt"),
+        "httpx<=0.27.2\npydantic~=2.8.2 ; python_version >= '3.10'\ncryptography==43.0.1 --hash=sha256:deadbeef\nzope.interface>=6.4.0\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"dependencies": {"internal-pkg": "workspace:*", "canary-pkg": "latest", "zod": "^3.23.8"}}"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("deps.py"),
+        r#"# @scope app.deps
+# @hash pending
+# @ref default httpx@0.27
+# @ref default pydantic@2.8
+# @ref default cryptography@43.0.1
+# @ref default zope_interface@6.4
+# @ref default internal-pkg@1.0.0
+# @ref default zod@3.23
+# Verify external manifest operator parsing.
+def check_deps() -> bool:
+    return True
+"#,
+    )
+    .unwrap();
+
+    let cfg = MelaConfig::default();
+    write_all_scope_hashes(root, &cfg);
+
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+    assert!(
+        rep.valid,
+        "expected <=, ~=, ; markers, --hash, PEP 503 dots, and workspace:* to validate cleanly: {rep:?}"
+    );
+}
+
+#[test]
+fn linear_scaling_on_multi_hundred_scope_project() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let cfg = MelaConfig::default();
+
+    fs::write(
+        root.join("leaf.py"),
+        "# @scope leaf.fn_0\n# @hash pending\n# Leaf helper.\ndef fn_0(x: int) -> int:\n    return x + 1\n",
+    )
+    .unwrap();
+    write_all_scope_hashes(root, &cfg);
+    let leaf_hash = ProjectIndex::build(root, &[], &cfg).unwrap().scopes["leaf.fn_0"]
+        .computed_hash
+        .clone();
+
+    for f_idx in 0..25 {
+        let mut content =
+            format!("# @scope.file pkg.mod_{f_idx}\n# @hash pending\n# Module {f_idx}.\n\n");
+        for s_idx in 0..10 {
+            content.push_str(&format!(
+                "# @scope pkg.mod_{f_idx}.work_{s_idx}\n# @hash pending\n# @ref default leaf.fn_0 {leaf_hash}\n# Worker {s_idx}.\ndef work_{s_idx}(v: int) -> int:\n    return fn_0(v)\n\n"
+            ));
+        }
+        fs::write(root.join(format!("mod_{f_idx}.py")), content).unwrap();
+    }
+    write_all_scope_hashes(root, &cfg);
+
+    let start = Instant::now();
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let rep = validate_project(&idx, &cfg, true);
+    let elapsed = start.elapsed();
+
+    assert!(
+        rep.valid,
+        "synthetic 276-scope project should pass: {rep:?}"
+    );
+    assert_eq!(idx.scopes.len(), 276);
+    assert!(
+        elapsed.as_secs_f64() < 2.5,
+        "expected sub-2.5s build+validate on 276 scopes, took {elapsed:?}"
+    );
+}

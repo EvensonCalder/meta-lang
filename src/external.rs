@@ -1,5 +1,5 @@
 // @scope.file core.external
-// @hash sha256:a7e6c2f61660cea8
+// @hash sha256:2facbccc57d510b9
 // @implements spec.architecture sha256:3a03da38dcefa943
 // Parses Cargo, Python, Node, and Go manifests/lockfiles to verify `@ref pkg@ver`.
 
@@ -76,7 +76,7 @@ impl ExternalDepsIndex {
     pub fn add(&mut self, name: &str, version: &str, source: &str) {
         let key = normalize_pkg_key(name);
         let clean_ver = clean_version_spec(version);
-        if key.is_empty() || clean_ver.is_empty() {
+        if key.is_empty() || !clean_ver.starts_with(|c: char| c.is_ascii_digit()) {
             return;
         }
         let entry = self.packages.entry(key).or_default();
@@ -116,12 +116,12 @@ impl ExternalDepsIndex {
 }
 
 fn normalize_pkg_key(name: &str) -> String {
-    name.trim().to_ascii_lowercase().replace('_', "-")
+    name.trim().to_ascii_lowercase().replace(['_', '.'], "-")
 }
 
 fn clean_version_spec(v: &str) -> String {
     v.trim()
-        .trim_start_matches(['^', '~', '=', '>', '<', 'v'])
+        .trim_start_matches(['^', '~', '=', '>', '<', '!', 'v', 'V'])
         .trim()
         .to_string()
 }
@@ -208,10 +208,17 @@ fn parse_requirements_txt(text: &str, idx: &mut ExternalDepsIndex) {
         if line.is_empty() || line.starts_with('-') {
             continue;
         }
-        for sep in ["==", ">=", "~=", "="] {
+        for sep in ["==", ">=", "~=", "<=", "!=", "="] {
             if let Some((pkg, ver)) = line.split_once(sep) {
                 let pkg_clean = pkg.split('[').next().unwrap_or(pkg).trim();
-                let ver_clean = ver.split(',').next().unwrap_or(ver).trim();
+                let ver_clean = ver
+                    .split([',', ';'])
+                    .next()
+                    .unwrap_or(ver)
+                    .split(" --")
+                    .next()
+                    .unwrap_or(ver)
+                    .trim();
                 idx.add(pkg_clean, ver_clean, "requirements.txt");
                 break;
             }
@@ -230,10 +237,10 @@ fn parse_pyproject_toml(text: &str, idx: &mut ExternalDepsIndex) {
     {
         for dep in deps {
             if let Some(s) = dep.as_str() {
-                for sep in ["==", ">=", "~="] {
+                for sep in ["==", ">=", "~=", "<=", "!="] {
                     if let Some((pkg, ver)) = s.split_once(sep) {
                         let pkg_clean = pkg.split('[').next().unwrap_or(pkg).trim();
-                        let ver_clean = ver.split(',').next().unwrap_or(ver).trim();
+                        let ver_clean = ver.split([',', ';']).next().unwrap_or(ver).trim();
                         idx.add(pkg_clean, ver_clean, "pyproject.toml");
                         break;
                     }

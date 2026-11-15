@@ -1,5 +1,5 @@
 // @scope.file core.config
-// @hash sha256:878dc45e40321814
+// @hash sha256:a16cd841c0aa6f06
 // @implements spec.brownfield sha256:44849078acd64d96
 // `.mela/config.toml` schema, decoupled `[versions]` metadata, and ancestor root discovery.
 
@@ -206,7 +206,7 @@ impl Default for ValidationConfig {
             report_unresolved_calls: false,
             check_external_deps: true,
             require_implements_hash: false,
-            unreferenced_call_severity: RuleSeverity::Error,
+            unreferenced_call_severity: RuleSeverity::Warning,
             external_dep_severity: RuleSeverity::Warning,
             ignore_calls: vec![
                 "new".to_string(),

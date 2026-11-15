@@ -1,16 +1,16 @@
 // @scope.file core.index
-// @hash sha256:e70ad746aa3fe75e
+// @hash sha256:c1a7ccb40aed1a03
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
-// @ref default core.config sha256:878dc45e40321814
-// @ref default core.model sha256:d87ebfec75cd5120
+// @ref default core.config sha256:a16cd841c0aa6f06
+// @ref default core.model sha256:16705db21c844f26
 // @ref default core.scanner sha256:8b54ff08f535fb0a
 // @ref default core.hash sha256:bf49b0ad6729f022
-// @ref default core.external sha256:a7e6c2f61660cea8
-// @ref default adapter.dispatch sha256:a9a4293cbb611c34
+// @ref default core.external sha256:2facbccc57d510b9
+// @ref default adapter.dispatch sha256:2d0dc158899d9c8c
 // Pruned filesystem walker, Scope/Reference graph builder, and `.mela/cache.json` serializer.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -37,12 +37,20 @@ pub struct ProjectIndex {
     pub references: Vec<Reference>,
     pub symbols: Vec<AstSymbol>,
     pub ignored_symbol_lines: Vec<(String, usize)>,
+    #[serde(default)]
+    pub ignored_symbol_spans: Vec<(String, usize, usize)>,
     pub ignored_files: Vec<String>,
     pub calls: Vec<DetectedCall>,
     pub edges: Vec<GraphEdge>,
     pub scan_diagnostics: Vec<Diagnostic>,
     pub external_deps: ExternalDepsIndex,
     pub scanned_files: usize,
+    /// Root-relative files selected by explicit path filters (`None` = whole project).
+    #[serde(default)]
+    pub focus_files: Option<BTreeSet<String>>,
+    /// Root-relative file -> declared package/namespace (Go `package` clause).
+    #[serde(default)]
+    pub file_namespaces: BTreeMap<String, String>,
 }
 
 impl ProjectIndex {
@@ -55,14 +63,33 @@ impl ProjectIndex {
             Some(build_glob_set(&cfg.project.include)?)
         };
 
-        let files = collect_files(
+        // Always index the whole project so references resolve; path filters only narrow reporting
+        let mut files = collect_files(
             root,
-            filter_paths,
+            &[],
             &exclude_set,
             &exclude_dir_set,
             include_set.as_ref(),
             &cfg.project.include,
         );
+        let focus_files = if filter_paths.is_empty() {
+            None
+        } else {
+            let subset = collect_files(
+                root,
+                filter_paths,
+                &exclude_set,
+                &exclude_dir_set,
+                include_set.as_ref(),
+                &cfg.project.include,
+            );
+            let rels = subset.iter().map(|p| to_rel_slash_path(root, p)).collect();
+            files.extend(subset);
+            files.sort();
+            files.dedup();
+            Some(rels)
+        };
+
         let external_deps = ExternalDepsIndex::scan_root(root);
 
         let mut idx = ProjectIndex {
@@ -71,12 +98,15 @@ impl ProjectIndex {
             references: Vec::new(),
             symbols: Vec::new(),
             ignored_symbol_lines: Vec::new(),
+            ignored_symbol_spans: Vec::new(),
             ignored_files: Vec::new(),
             calls: Vec::new(),
             edges: Vec::new(),
             scan_diagnostics: Vec::new(),
             external_deps,
             scanned_files: files.len(),
+            focus_files,
+            file_namespaces: BTreeMap::new(),
         };
 
         let mut scope_locations: HashMap<String, (String, usize)> = HashMap::new();
@@ -111,6 +141,19 @@ impl ProjectIndex {
             }
             let mut analysis =
                 adapter::analyze_and_bind_file(&rel_path, &source, &mut scan.scopes, cfg);
+            for (ig_start, ig_end) in adapter::bind_ignored_lines_to_symbols(
+                &rel_path,
+                &source,
+                &scan.scopes,
+                &analysis.symbols,
+                &scan.ignored_lines,
+            ) {
+                idx.ignored_symbol_spans
+                    .push((rel_path.clone(), ig_start, ig_end));
+            }
+            if let Some(ns) = analysis.namespace.take() {
+                idx.file_namespaces.insert(rel_path.clone(), ns);
+            }
 
             // Compute deterministic ScopeHash for every scope in this file
             let file_scopes_snapshot = scan.scopes.clone();
@@ -128,11 +171,26 @@ impl ProjectIndex {
             for s in &mut scan.scopes {
                 s.ignored_calls.clear();
             }
+            let mut stopped_line: Option<usize> = None;
             for (line_no, sym) in &scan.ignored_calls {
-                if let Some(s) = find_innermost_scope_mut(&mut scan.scopes, *line_no)
-                    && !s.ignored_calls.contains(sym)
+                if stopped_line == Some(*line_no) {
+                    continue;
+                }
+                if sym.starts_with(':') {
+                    stopped_line = Some(*line_no);
+                    continue;
+                }
+                let clean = if sym.ends_with(':') && !sym.ends_with("::") {
+                    stopped_line = Some(*line_no);
+                    sym.trim_end_matches(':')
+                } else {
+                    sym.as_str()
+                };
+                if !clean.is_empty()
+                    && let Some(s) = find_innermost_scope_mut(&mut scan.scopes, *line_no)
+                    && !s.ignored_calls.iter().any(|x| x == clean)
                 {
-                    s.ignored_calls.push(sym.clone());
+                    s.ignored_calls.push(clean.to_string());
                 }
             }
             for r in &mut scan.references {
@@ -184,23 +242,25 @@ impl ProjectIndex {
     fn resolve_hierarchy(&mut self, cfg: &MelaConfig) {
         let snapshot: Vec<Scope> = self.scopes.values().cloned().collect();
         let mut parent_map: HashMap<String, String> = HashMap::new();
+        let mut by_file: HashMap<&str, Vec<&Scope>> = HashMap::new();
+        for s in &snapshot {
+            by_file.entry(s.span.file.as_str()).or_default().push(s);
+        }
 
         for s in &snapshot {
             // 1. Explicit `@parent`
-            if let Some(ep) = &s.explicit_parent
-                && ep != &s.id
-                && self.scopes.contains_key(ep)
-            {
-                parent_map.insert(s.id.clone(), ep.clone());
+            if let Some(ep) = &s.explicit_parent {
+                if ep != &s.id && self.scopes.contains_key(ep) {
+                    parent_map.insert(s.id.clone(), ep.clone());
+                }
                 continue;
             }
 
             // 2. Innermost physically enclosing scope in the same file
-            let physical_parent = snapshot
+            let physical_parent = by_file[s.span.file.as_str()]
                 .iter()
                 .filter(|cand| {
                     cand.id != s.id
-                        && cand.span.file == s.span.file
                         && cand.span.start_line <= s.span.start_line
                         && cand.span.end_line >= s.span.end_line
                         && (cand.span.start_line < s.span.start_line
@@ -401,18 +461,42 @@ fn find_innermost_scope_mut(scopes: &mut [Scope], line: usize) -> Option<&mut Sc
         .min_by_key(|s| s.span.end_line.saturating_sub(s.span.start_line))
 }
 
+fn normalize_glob_str(raw: &str) -> (String, bool) {
+    let slash = raw.trim().replace('\\', "/");
+    let mut s = slash.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    let trailing_slash = s.ends_with('/');
+    let clean = s.trim_end_matches('/').to_string();
+    (clean, trailing_slash)
+}
+
 fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
-    for p in patterns {
-        builder.add(Glob::new(p)?);
+    for raw in patterns {
+        let (p, trailing_slash) = normalize_glob_str(raw);
+        if p.is_empty() {
+            continue;
+        }
+        builder.add(Glob::new(&p)?);
+        let literal = !p.contains(['*', '?', '[', '{']);
+        if (trailing_slash || literal) && !p.ends_with("/**") && p != "**" {
+            builder.add(Glob::new(&format!("{p}/**"))?);
+        }
     }
     Ok(builder.build()?)
 }
 
 fn build_dir_prune_glob_set(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
-    for p in patterns {
-        if let Some(prefix) = p.strip_suffix("/**")
+    for raw in patterns {
+        let (p, trailing_slash) = normalize_glob_str(raw);
+        let literal = !p.contains(['*', '?', '[', '{']);
+        let prefix = p
+            .strip_suffix("/**")
+            .or((trailing_slash || literal).then_some(p.as_str()));
+        if let Some(prefix) = prefix
             && !prefix.is_empty()
         {
             builder.add(Glob::new(prefix)?);
@@ -430,7 +514,7 @@ fn static_include_roots(root: &Path, include_patterns: &[String]) -> Option<Vec<
     }
     let mut roots = Vec::new();
     for pat in include_patterns {
-        let trimmed = pat.trim_start_matches("./");
+        let (trimmed, _) = normalize_glob_str(pat);
         let mut segs = Vec::new();
         for seg in trimmed.split('/') {
             if seg.is_empty() || seg.contains(['*', '?', '[', '{', '!']) {

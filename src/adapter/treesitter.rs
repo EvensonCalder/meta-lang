@@ -1,7 +1,7 @@
 // @scope.file adapter.treesitter
-// @hash sha256:74d154a60ed79e27
+// @hash sha256:fefb8b28101218b5
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default core.model sha256:d87ebfec75cd5120
+// @ref default core.model sha256:16705db21c844f26
 // @ref default core.scanner sha256:8b54ff08f535fb0a
 // Tree-sitter AST adapter (`rust`/`py`/`go`/`ts`/`js`) for spans, calls, and literal masks.
 
@@ -86,6 +86,7 @@ pub fn analyze(rel_path: &str, source: &str, lang_key: &str) -> AdapterAnalysis 
         symbols: Vec::new(),
         calls: Vec::new(),
         diagnostics: Vec::new(),
+        namespace: None,
     };
 
     walk_node(
@@ -160,6 +161,18 @@ fn node_text<'a>(node: Node<'_>, src: &'a [u8]) -> &'a str {
     node.utf8_text(src).unwrap_or("")
 }
 
+fn clean_rust_impl_type(raw: &str) -> String {
+    let no_gen = strip_generic_args(raw);
+    let mut s = no_gen.trim().trim_start_matches(['&', '*']).trim();
+    if s.starts_with('\'')
+        && let Some((_, rest)) = s.split_once(char::is_whitespace)
+    {
+        s = rest.trim();
+    }
+    s = s.strip_prefix("mut ").map(str::trim).unwrap_or(s);
+    s.rsplit("::").next().unwrap_or(s).trim().to_string()
+}
+
 fn extract_rust_node(
     node: Node<'_>,
     rel_path: &str,
@@ -169,13 +182,13 @@ fn extract_rust_node(
 ) {
     let k = node.kind();
     let sym_kind = match k {
-        "function_item" => Some("fn"),
-        "struct_item" => Some("struct"),
+        "function_item" | "function_signature_item" | "macro_definition" => Some("fn"),
+        "struct_item" | "union_item" => Some("struct"),
         "enum_item" => Some("enum"),
         "trait_item" => Some("trait"),
         "impl_item" => Some("impl"),
-        "mod_item" => Some("module"),
-        "type_item" => Some("type"),
+        "mod_item" if node.child_by_field_name("body").is_some() => Some("module"),
+        "type_item" | "associated_type" => Some("type"),
         "const_item" | "static_item" => Some("const"),
         _ => None,
     };
@@ -183,7 +196,8 @@ fn extract_rust_node(
     if let Some(sk) = sym_kind {
         let name = if k == "impl_item" {
             node.child_by_field_name("type")
-                .map(|n| node_text(n, src).to_string())
+                .map(|n| clean_rust_impl_type(node_text(n, src)))
+                .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "impl".to_string())
         } else {
             node.child_by_field_name("name")
@@ -192,7 +206,7 @@ fn extract_rust_node(
         };
 
         if !name.is_empty() {
-            // Walk backward over preceding attributes and doc comments
+            // Walk backward over `attribute_item` and doc/comment siblings (`#[...]` + `///`)
             let mut attr_start_row = node.start_position().row;
             let mut prev_opt = node.prev_sibling();
             while let Some(prev) = prev_opt {
@@ -227,6 +241,8 @@ fn extract_rust_node(
                 end_line,
                 start_byte: node.start_byte(),
                 end_byte: line_end_byte(lines, end_line, node.end_byte()),
+                receiver: None,
+                owner: None,
             });
         }
     }
@@ -237,6 +253,18 @@ fn extract_rust_node(
     {
         out.calls.push(call);
     }
+}
+
+fn python_first_base(def: Node<'_>, src: &[u8]) -> Option<String> {
+    let bases = def.child_by_field_name("superclasses")?;
+    let raw = node_text(bases, src)
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')');
+    let first = raw.split(',').next()?.trim();
+    let base = strip_generic_args(first);
+    let base = base.rsplit('.').next().unwrap_or(&base).trim();
+    (!base.is_empty() && !base.contains('=')).then(|| base.to_string())
 }
 
 fn extract_python_node(
@@ -254,6 +282,9 @@ fn extract_python_node(
                 "class_definition" => "class",
                 _ => "unit",
             };
+            let owner = (sk == "class")
+                .then(|| python_first_base(def, src))
+                .flatten();
             if let Some(name_node) = def.child_by_field_name("name") {
                 let name = node_text(name_node, src).to_string();
                 let end_line = node_end_line_1based(node);
@@ -267,6 +298,8 @@ fn extract_python_node(
                     end_line,
                     start_byte: node.start_byte(),
                     end_byte: line_end_byte(lines, end_line, node.end_byte()),
+                    receiver: None,
+                    owner,
                 });
             }
         }
@@ -279,6 +312,9 @@ fn extract_python_node(
         } else {
             "class"
         };
+        let owner = (sk == "class")
+            .then(|| python_first_base(node, src))
+            .flatten();
         if let Some(name_node) = node.child_by_field_name("name") {
             let name = node_text(name_node, src).to_string();
             let start_line = node.start_position().row + 1;
@@ -293,6 +329,8 @@ fn extract_python_node(
                 end_line,
                 start_byte: node.start_byte(),
                 end_byte: line_end_byte(lines, end_line, node.end_byte()),
+                receiver: None,
+                owner,
             });
         }
     }
@@ -315,6 +353,7 @@ fn extract_go_node(
     let k = node.kind();
     match k {
         "function_declaration" | "method_declaration" => {
+            let (receiver, owner) = go_receiver(node, src);
             if let Some(name_node) = node.child_by_field_name("name") {
                 let name = node_text(name_node, src).to_string();
                 let is_pub = name
@@ -338,6 +377,8 @@ fn extract_go_node(
                     end_line,
                     start_byte: node.start_byte(),
                     end_byte: line_end_byte(lines, end_line, node.end_byte()),
+                    receiver,
+                    owner,
                 });
             }
         }
@@ -365,6 +406,8 @@ fn extract_go_node(
                         end_line,
                         start_byte: node.start_byte(),
                         end_byte: line_end_byte(lines, end_line, node.end_byte()),
+                        receiver: None,
+                        owner: None,
                     });
                 }
             }
@@ -376,8 +419,56 @@ fn extract_go_node(
                 out.calls.push(call);
             }
         }
+        "package_clause" => {
+            let mut c = node.walk();
+            if let Some(id) = node
+                .children(&mut c)
+                .find(|ch| ch.kind() == "package_identifier")
+            {
+                out.namespace = Some(node_text(id, src).to_string());
+            }
+        }
         _ => {}
     }
+}
+
+/// Go method receiver variable and base type name (`(mx *Mux[T])` -> `mx`, `Mux`).
+fn go_receiver(node: Node<'_>, src: &[u8]) -> (Option<String>, Option<String>) {
+    let Some(params) = node.child_by_field_name("receiver") else {
+        return (None, None);
+    };
+    let mut c = params.walk();
+    let Some(decl) = params
+        .children(&mut c)
+        .find(|ch| ch.kind() == "parameter_declaration")
+    else {
+        return (None, None);
+    };
+    let name = decl
+        .child_by_field_name("name")
+        .map(|n| node_text(n, src).to_string());
+    let owner = decl.child_by_field_name("type").map(|t| {
+        let txt = node_text(t, src).trim_start_matches('*').trim();
+        txt.split('[').next().unwrap_or(txt).trim().to_string()
+    });
+    (name, owner)
+}
+
+fn ts_class_extends(node: Node<'_>, src: &[u8]) -> Option<String> {
+    let mut c = node.walk();
+    let heritage = node
+        .children(&mut c)
+        .find(|ch| ch.kind() == "class_heritage")?;
+    let raw = node_text(heritage, src);
+    let after = raw
+        .split_once("extends")?
+        .1
+        .split("implements")
+        .next()?
+        .trim();
+    let clean = strip_generic_args(after);
+    let base = clean.rsplit('.').next().unwrap_or(&clean).trim();
+    (!base.is_empty()).then(|| base.to_string())
 }
 
 fn extract_ts_js_node(
@@ -435,6 +526,9 @@ fn extract_ts_js_node(
             } else {
                 parent_exported
             };
+            let owner = (sk == "class")
+                .then(|| ts_class_extends(node, src))
+                .flatten();
             let start_line = outer.start_position().row + 1;
             let end_line = node_end_line_1based(outer);
             out.symbols.push(AstSymbol {
@@ -447,6 +541,8 @@ fn extract_ts_js_node(
                 end_line,
                 start_byte: outer.start_byte(),
                 end_byte: line_end_byte(lines, end_line, outer.end_byte()),
+                receiver: None,
+                owner,
             });
         }
     } else if k == "lexical_declaration" {
@@ -477,6 +573,8 @@ fn extract_ts_js_node(
                         end_line,
                         start_byte: outer.start_byte(),
                         end_byte: line_end_byte(lines, end_line, outer.end_byte()),
+                        receiver: None,
+                        owner: None,
                     });
                 }
             }
@@ -489,28 +587,112 @@ fn extract_ts_js_node(
     {
         out.calls.push(call);
     }
+    // `new Foo(...)` instantiates a (possibly Scoped) class
+    if k == "new_expression"
+        && let Some(ctor) = node.child_by_field_name("constructor")
+        && let Some(call) = parse_call_target(ctor, rel_path, src)
+    {
+        out.calls.push(call);
+    }
+}
+
+fn collapse_multiline_callee(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            prev_ws = true;
+            continue;
+        }
+        if prev_ws {
+            let prev_ident = out
+                .chars()
+                .last()
+                .is_some_and(|p| p.is_ascii_alphanumeric() || p == '_');
+            let next_ident = ch.is_ascii_alphanumeric() || ch == '_';
+            if prev_ident && next_ident {
+                out.push(' ');
+            }
+            prev_ws = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Rewrites `<Self as Trait>::method` -> `Trait::method` and `<Type>::method` -> `Type::method`.
+fn rewrite_qualified_self(s: &str) -> String {
+    let Some(rest) = s.strip_prefix('<') else {
+        return s.to_string();
+    };
+    let mut depth = 1usize;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    let inner = rest[..idx].trim();
+                    let after = &rest[idx + 1..];
+                    if let Some(member) = after.strip_prefix("::") {
+                        let qual = inner
+                            .rsplit_once(" as ")
+                            .map_or(inner, |(_, trait_part)| trait_part.trim());
+                        return format!("{qual}::{member}");
+                    }
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    s.to_string()
 }
 
 fn parse_call_target(func: Node<'_>, rel_path: &str, src: &[u8]) -> Option<DetectedCall> {
     let raw_full = node_text(func, src).trim();
-    if raw_full.is_empty() || raw_full.contains('\n') {
+    if raw_full.is_empty() {
         return None;
     }
-    let stripped_generics = strip_generic_args(raw_full);
+    let normalized = if raw_full.contains('\n') {
+        if !matches!(
+            func.kind(),
+            "member_expression"
+                | "selector_expression"
+                | "field_expression"
+                | "scoped_identifier"
+                | "attribute"
+                | "generic_function"
+        ) {
+            return None;
+        }
+        collapse_multiline_callee(raw_full)
+    } else {
+        raw_full.to_string()
+    };
+    let dequalified = rewrite_qualified_self(&normalized);
+    // Optional chaining `a?.b()` and TS non-null `a!.b()` address the same member
+    let stripped_generics = strip_generic_args(&dequalified)
+        .replace("?.", ".")
+        .replace("!.", ".");
     let raw = stripped_generics.trim();
 
     let (qualifier, short_name) = if let Some((q, name)) = raw.rsplit_once("::") {
-        (Some(q.trim().to_string()), name.trim().to_string())
+        (Some(q.trim()), name.trim().to_string())
     } else if let Some((q, name)) = raw.rsplit_once('.') {
-        (Some(q.trim().to_string()), name.trim().to_string())
+        (Some(q.trim()), name.trim().to_string())
     } else {
         (None, raw.to_string())
     };
+    let qualifier = qualifier
+        .map(|q| q.trim_end_matches(['?', '!']).trim().to_string())
+        .filter(|q| !q.is_empty());
 
-    if short_name.is_empty()
-        || !short_name
+    let ident = short_name.strip_prefix('#').unwrap_or(&short_name);
+    if ident.is_empty()
+        || !ident
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
     {
         return None;
     }
@@ -520,7 +702,7 @@ fn parse_call_target(func: Node<'_>, rel_path: &str, src: &[u8]) -> Option<Detec
         short_name,
         qualifier,
         file: rel_path.to_string(),
-        line: func.start_position().row + 1,
+        line: func.end_position().row + 1,
         enclosing_scope: None,
     })
 }

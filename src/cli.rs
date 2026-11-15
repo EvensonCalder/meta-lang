@@ -1,11 +1,11 @@
 // @scope.file cli.dispatch
-// @hash sha256:cea43163c6a23942
+// @hash sha256:5df1cf591065caf3
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
-// @ref default core.config sha256:878dc45e40321814
-// @ref default core.index sha256:e70ad746aa3fe75e
+// @ref default core.config sha256:a16cd841c0aa6f06
+// @ref default core.index sha256:c1a7ccb40aed1a03
 // @ref default core.hash sha256:bf49b0ad6729f022
-// @ref default core.validator sha256:7619e4d39fcacf42
+// @ref default core.validator sha256:463387a755c515e0
 // @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.prompt sha256:000b53012e9bcc57
 // @ref default render.dispatch sha256:7b979e602e73e21f
@@ -417,17 +417,14 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             let selected = resolve_check_paths(&root, &cwd, &paths)?;
-            let index = ProjectIndex::build(&root, &[], &cfg)?;
+            let index = ProjectIndex::build(&root, &selected, &cfg)?;
             let mut report = validate_project(&index, &cfg, strict);
             if !selected.is_empty() {
-                let subset = ProjectIndex::build(&root, &selected, &cfg)?;
-                restrict_report_to_paths(
-                    &mut report,
-                    &index,
-                    &root,
-                    &selected,
-                    subset.scanned_files,
-                );
+                let subset_count = index
+                    .focus_files
+                    .as_ref()
+                    .map_or(index.scanned_files, BTreeSet::len);
+                restrict_report_to_paths(&mut report, &index, &root, &selected, subset_count);
             }
 
             match format {
