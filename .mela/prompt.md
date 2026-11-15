@@ -27,9 +27,11 @@ def verify_token(token: str, secret: str) -> str:
 - Explicit wrapped block (any language): `@scope.begin <id> [kind=<k>] ... @scope.end [<id>]`.
 - High-level Markdown specs (`DESIGN.md`, `SPEC.md`): wrap sections in `<!-- @scope.begin spec.auth kind=spec --> ... <!-- @scope.end -->`.
 - Place `@implements` on the top-level realizing class/module/entry function rather than repeating it on every child method inside the same class.
+- **Coexisting with JSDoc / Go doc / `rustdoc`**: When a declaration already has a doc comment (`/** ... */`, `///`, or Go `// Name ...`), place the `@scope` header block **above** the doc comment (separated by a blank line in Go so `gofmt` and doc tooling stay untouched; `mela` still binds across doc comments and blank lines to the declaration below).
 
-### 2.2 Declaring References (Low Visual Clutter)
-You can place `@ref` either **grouped in the Scope header** (ideal when a function has several dependencies and you want an uncluttered body) or **at the call site**:
+### 2.2 Declaring References & Hash-Cascade Invariance
+- **Key Hash Rule**: Adding or removing a `@ref` line (or editing its `: <reason>`) changes that Scope's `ScopeHash`, whereas **updating only the hash token on an existing `@ref` / `@implements` line (`pending` -> `sha256:...`, or `old` -> `new`) NEVER changes the caller's `ScopeHash`**. Always declare all known `@ref` lines up front (using `pending` if a target hash is not computed yet) before running `mela hash --write`.
+- You can place `@ref` either **grouped in the Scope header** (ideal when a function has several dependencies and you want an uncluttered body) or **at the call site**:
 - **Single-line with rationale**:
   ```python
   # @ref auth.verify_token sha256:<target_hash> : Authenticate caller before reading private profile

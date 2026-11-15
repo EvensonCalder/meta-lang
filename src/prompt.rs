@@ -1,5 +1,5 @@
 // @scope.file core.prompt
-// @hash sha256:5908b22f7898d0e4
+// @hash sha256:000b53012e9bcc57
 // @implements spec.brownfield sha256:44849078acd64d96
 // Renders localized (`en`/`zh`) workflow prompts (`mela prompt` and `--bootstrap`).
 
@@ -132,9 +132,11 @@ def verify_token(token: str, secret: str) -> str:
 - Explicit wrapped block (any language): `{pfx}scope.begin <id> [kind=<k>] ... {pfx}scope.end [<id>]`.
 - High-level Markdown specs (`DESIGN.md`, `SPEC.md`): wrap sections in `<!-- {pfx}scope.begin spec.auth kind=spec --> ... <!-- {pfx}scope.end -->`.
 - Place `{pfx}implements` on the top-level realizing class/module/entry function rather than repeating it on every child method inside the same class.
+- **Coexisting with JSDoc / Go doc / `rustdoc`**: When a declaration already has a doc comment (`/** ... */`, `///`, or Go `// Name ...`), place the `{pfx}scope` header block **above** the doc comment (separated by a blank line in Go so `gofmt` and doc tooling stay untouched; `{bin}` still binds across doc comments and blank lines to the declaration below).
 
-### 2.2 Declaring References (Low Visual Clutter)
-You can place `{pfx}ref` either **grouped in the Scope header** (ideal when a function has several dependencies and you want an uncluttered body) or **at the call site**:
+### 2.2 Declaring References & Hash-Cascade Invariance
+- **Key Hash Rule**: Adding or removing a `{pfx}ref` line (or editing its `: <reason>`) changes that Scope's `ScopeHash`, whereas **updating only the hash token on an existing `{pfx}ref` / `{pfx}implements` line (`pending` -> `sha256:...`, or `old` -> `new`) NEVER changes the caller's `ScopeHash`**. Always declare all known `{pfx}ref` lines up front (using `pending` if a target hash is not computed yet) before running `{bin} hash --write`.
+- You can place `{pfx}ref` either **grouped in the Scope header** (ideal when a function has several dependencies and you want an uncluttered body) or **at the call site**:
 - **Single-line with rationale**:
   ```python
   # {pfx}ref auth.verify_token sha256:<target_hash> : Authenticate caller before reading private profile
@@ -210,18 +212,18 @@ Use this guide when introducing `{bin}` into an **existing (brownfield) reposito
 2. Create or annotate a concise `DESIGN.md` (using `<!-- {pfx}scope.begin spec.<area> kind=spec --> ... <!-- {pfx}scope.end -->`) or module-level `{pfx}scope.file` headers capturing key architectural contracts and invariants.
 3. Run `{bin} hash --write` so high-level Spec hashes are generated immediately.
 
-### Step 3: Annotate Leaf Scopes Before Callers (Single-Pass Hashing)
-To avoid editing files twice with placeholder hashes, annotate in **bottom-up dependency order**:
-1. **Leaf / Domain / Storage / Utility Scopes first**:
-   - Add `{pfx}scope <module>.<name>`, `{pfx}implements spec.<area> <spec_hash>` (where applicable), external `{pfx}ref default <pkg>@<ver>`, and concise, high-signal `Intent` (documenting *why*, hidden assumptions, invariants, or existing technical debt).
-   - Run `{bin} hash --write` to compute and write all leaf Scope hashes.
-2. **Service / Controller / Entry-Point Callers next**:
-   - Add `{pfx}scope` + `Intent` and reference the leaf Scope hashes obtained above using `{pfx}ref <target> <hash> : <reason>` or `{pfx}ref default <target> <hash>` (grouped cleanly in the Scope header or at call sites).
-   - Run `{bin} hash --write` to populate caller Scope hashes.
+### Step 3: Batch Annotations with Zero Hash Churn
+Because **adding a new `{pfx}ref` line changes a Scope's `ScopeHash`, whereas replacing `pending` with `sha256:...` on an existing `{pfx}ref` line NEVER changes the caller's `ScopeHash`**, follow either of these zero-churn patterns:
+1. **Single-Pass `pending` Batching (Fastest for Multi-File / Cyclic Code)**:
+   - Write all `{pfx}scope`, `{pfx}hash pending`, `{pfx}implements spec.<area> <spec_hash>`, `Intent`, and every cross-scope `{pfx}ref [default] <target> pending` line up front across your target files.
+   - Place `{pfx}scope` blocks **above** any existing JSDoc (`/** ... */`), `rustdoc` (`///`), or Go doc comments (leave a blank line before Go doc comments so `gofmt` never rewrites them; `{bin}` binds across blank lines and doc comments automatically).
+   - Run `{bin} hash --write` once: every Scope immediately gets its **final** `ScopeHash`, and `{bin}` prints every `pending` reference with its exact `line N:` and `target is now sha256:...` hash so you can fill them in one pass without re-hashing.
+2. **Leaf-First Order**:
+   - Alternatively, annotate leaf/utility Scopes (including all of *their* outgoing `{pfx}ref` lines) -> run `{bin} hash --write` -> annotate upper callers with those final hashes -> run `{bin} hash --write`.
 
 ### Step 4: Verify & Handoff
-1. Run `{bin} check` and resolve any missing/mismatched hashes or unreferenced cross-scope calls.
-2. Run `{bin} context --depth 2` and `{bin} graph` to review the resulting architecture graph for clarity and accuracy.
+1. Run `{bin} check --strict` and resolve any missing/mismatched hashes or unreferenced cross-scope calls (if you add a missing `{pfx}ref` line to a Scope, run `{bin} hash --write` once more and update any reported caller `{pfx}ref`).
+2. Run `{bin} context --depth 2` and `{bin} graph -i` to review the resulting architecture graph for clarity and accuracy.
 3. Once initial onboarding is complete, follow `.mela/prompt.md` (`{bin} prompt`) for ongoing development.
 "#,
         project_name = cfg.project.name,
@@ -249,6 +251,7 @@ fn render_prompt_zh(cfg: &MelaConfig, bin_name: &str) -> String {
 2. **Reference（引用）**：调用其他 Scope 或外部依赖时声明 `{pfx}ref`（实现高层 Spec 时声明 `{pfx}implements`）。
    - **Reference Hash 必须由 AI 显式填写与更新**（工具绝不静默覆盖）。
    - 支持单行说明 `{pfx}ref <target> <hash> : <调用理由>`、简写 `{pfx}ref default <target> <hash>`，且可将 `{pfx}ref` 集中写在函数 `{pfx}scope` 头部注释中以保持函数体整洁。
+   - **关键防抖规则**：新增/删除 `{pfx}ref` 行（或修改 `: <理由>`）会改变本 Scope 的 `ScopeHash`，但**仅替换已有 `{pfx}ref` / `{pfx}implements` 行上的 Hash 值（如 `pending` -> `sha256:...`）绝不改变调用方自身的 `ScopeHash`**。若目标已有文档注释（JSDoc / `///` / Go doc），请将 `{pfx}scope` 块置于原文档注释**上方**（Go 中间空一行以兼容 `gofmt`）。
    - `.melaignore` 中排除的路径及 `{pfx}scope.ignore` / `{pfx}scope.ignore-file` 标记的内容按预期跳过检查。
 
 ## 2. 标准 CLI 工作流
@@ -284,11 +287,11 @@ fn render_bootstrap_zh(cfg: &MelaConfig, bin_name: &str) -> String {
    - 保持 `require_fn_scope = "none"`，使未接入模块与已纳管模块和平共存。
 2. **先建立高层设计锚点（Top-Down）**：
    - 提炼核心架构契约写入 `DESIGN.md`（`<!-- {pfx}scope.begin spec.xxx kind=spec -->`）并执行 `{bin} hash --write`。
-3. **按“底层叶节点 -> 上层调用方”顺序单次标注（避免二次返工填 Hash）**：
-   - 先为核心底层/存储/工具函数添加 `{pfx}scope` 与 `Intent`，运行 `{bin} hash --write` 获取真实 Hash；
-   - 再为上层业务/接口函数添加 `{pfx}scope` 与 `{pfx}ref <target> <hash> : <理由>`（或 `{pfx}ref default`），运行 `{bin} hash --write`。
+3. **一次性 `pending` 批量标注（零级联返工）**：
+   - 由于替换已有 `{pfx}ref` 行上的 `pending` -> `sha256:...` **不会**改变调用方 `ScopeHash`，可一次性为目标模块写齐 `{pfx}scope`、`{pfx}hash pending`、`{pfx}implements`、全部出边 `{pfx}ref [default] <target> pending` 与 `Intent`（置于原 JSDoc / Go doc 上方，Go 中留空行以保持 `gofmt` 兼容）；
+   - 执行一次 `{bin} hash --write` 即可生成全部最终 `ScopeHash`，并根据输出的 `line N:` 提示一步填齐所有 `{pfx}ref` Hash（或按底层叶节点 -> 上层调用方顺序分两步完成）。
 4. **校验与审视架构图**：
-   - 运行 `{bin} check` 直至零错误，并用 `{bin} context --depth 2` 与 `{bin} graph` 审视整体架构清晰度。
+   - 运行 `{bin} check --strict` 直至零错误，并用 `{bin} context --depth 2` 与 `{bin} graph -i` 审视整体架构清晰度。
 "#,
         project_name = cfg.project.name,
         bin = bin_name,

@@ -25,6 +25,7 @@ def verify_token(token: str, secret: str) -> dict:
 ```
 - Explicit wrapped block (any language): `@scope.begin <id> [kind=<k>] ... @scope.end [<id>]`.
 - High-level Markdown specs (`DESIGN.md`): `<!-- @scope.begin spec.auth kind=spec --> ... <!-- @scope.end -->`.
+- When a declaration already has a doc comment (`/** ... */`, `///`, or Go `// Name ...`), place the `@scope` block **above** the doc comment (leave a blank line before Go doc comments so `gofmt` stays untouched; `mela` binds across blank lines and doc comments automatically).
 
 ### Reference (grouped in Scope header or at call site)
 - Single-line with rationale:

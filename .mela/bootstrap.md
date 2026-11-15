@@ -19,16 +19,16 @@ Use this guide when introducing `mela` into an **existing (brownfield) repositor
 2. Create or annotate a concise `DESIGN.md` (using `<!-- @scope.begin spec.<area> kind=spec --> ... <!-- @scope.end -->`) or module-level `@scope.file` headers capturing key architectural contracts and invariants.
 3. Run `mela hash --write` so high-level Spec hashes are generated immediately.
 
-### Step 3: Annotate Leaf Scopes Before Callers (Single-Pass Hashing)
-To avoid editing files twice with placeholder hashes, annotate in **bottom-up dependency order**:
-1. **Leaf / Domain / Storage / Utility Scopes first**:
-   - Add `@scope <module>.<name>`, `@implements spec.<area> <spec_hash>` (where applicable), external `@ref default <pkg>@<ver>`, and concise, high-signal `Intent` (documenting *why*, hidden assumptions, invariants, or existing technical debt).
-   - Run `mela hash --write` to compute and write all leaf Scope hashes.
-2. **Service / Controller / Entry-Point Callers next**:
-   - Add `@scope` + `Intent` and reference the leaf Scope hashes obtained above using `@ref <target> <hash> : <reason>` or `@ref default <target> <hash>` (grouped cleanly in the Scope header or at call sites).
-   - Run `mela hash --write` to populate caller Scope hashes.
+### Step 3: Batch Annotations with Zero Hash Churn
+Because **adding a new `@ref` line changes a Scope's `ScopeHash`, whereas replacing `pending` with `sha256:...` on an existing `@ref` line NEVER changes the caller's `ScopeHash`**, follow either of these zero-churn patterns:
+1. **Single-Pass `pending` Batching (Fastest for Multi-File / Cyclic Code)**:
+   - Write all `@scope`, `@hash pending`, `@implements spec.<area> <spec_hash>`, `Intent`, and every cross-scope `@ref [default] <target> pending` line up front across your target files.
+   - Place `@scope` blocks **above** any existing JSDoc (`/** ... */`), `rustdoc` (`///`), or Go doc comments (leave a blank line before Go doc comments so `gofmt` never rewrites them; `mela` binds across blank lines and doc comments automatically).
+   - Run `mela hash --write` once: every Scope immediately gets its **final** `ScopeHash`, and `mela` prints every `pending` reference with its exact `line N:` and `target is now sha256:...` hash so you can fill them in one pass without re-hashing.
+2. **Leaf-First Order**:
+   - Alternatively, annotate leaf/utility Scopes (including all of *their* outgoing `@ref` lines) -> run `mela hash --write` -> annotate upper callers with those final hashes -> run `mela hash --write`.
 
 ### Step 4: Verify & Handoff
-1. Run `mela check` and resolve any missing/mismatched hashes or unreferenced cross-scope calls.
-2. Run `mela context --depth 2` and `mela graph` to review the resulting architecture graph for clarity and accuracy.
+1. Run `mela check --strict` and resolve any missing/mismatched hashes or unreferenced cross-scope calls (if you add a missing `@ref` line to a Scope, run `mela hash --write` once more and update any reported caller `@ref`).
+2. Run `mela context --depth 2` and `mela graph -i` to review the resulting architecture graph for clarity and accuracy.
 3. Once initial onboarding is complete, follow `.mela/prompt.md` (`mela prompt`) for ongoing development.

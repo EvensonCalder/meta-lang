@@ -7,7 +7,7 @@
 // @ref default core.hash sha256:82f629547c921cc9
 // @ref default core.validator sha256:7619e4d39fcacf42
 // @ref default core.graph sha256:7e052bc07e29715d
-// @ref default core.prompt sha256:5908b22f7898d0e4
+// @ref default core.prompt sha256:000b53012e9bcc57
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`).
 
