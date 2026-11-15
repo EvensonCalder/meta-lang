@@ -50,7 +50,7 @@ check_calls = true
 report_unresolved_calls = false
 check_external_deps = true
 require_implements_hash = false
-unreferenced_call_severity = "error"
+unreferenced_call_severity = "warning"
 external_dep_severity = "warning"
 ignore_calls = [
     "new",

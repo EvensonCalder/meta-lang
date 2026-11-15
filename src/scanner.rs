@@ -1,7 +1,8 @@
 // @scope.file core.scanner
-// @hash sha256:139042c896377dc3
+// @hash sha256:5771b2461bf166f8
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
+// @ref default adapter.zero sha256:1011ec507475c9b4
 // Universal comment-directive scanner with literal/fence masking and custom tag prefixes.
 
 use std::path::Path;
@@ -911,11 +912,11 @@ pub fn scan_file(rel_path: &str, source: &str) -> FileScanResult {
     scan_file_with_options(rel_path, source, &ranges, "@")
 }
 
-pub fn byte_is_masked(
+pub fn covering_mask_end(
     byte_pos: usize,
     literal_ranges: &[(usize, usize)],
     inclusive_start: bool,
-) -> bool {
+) -> Option<usize> {
     let idx = literal_ranges.partition_point(|&(s, _)| {
         if inclusive_start {
             s <= byte_pos
@@ -923,7 +924,19 @@ pub fn byte_is_masked(
             s < byte_pos
         }
     });
-    idx > 0 && byte_pos < literal_ranges[idx - 1].1
+    if idx > 0 && byte_pos < literal_ranges[idx - 1].1 {
+        Some(literal_ranges[idx - 1].1)
+    } else {
+        None
+    }
+}
+
+pub fn byte_is_masked(
+    byte_pos: usize,
+    literal_ranges: &[(usize, usize)],
+    inclusive_start: bool,
+) -> bool {
+    covering_mask_end(byte_pos, literal_ranges, inclusive_start).is_some()
 }
 
 fn strip_ref_ignore_reason(s: &str) -> &str {
@@ -984,12 +997,54 @@ pub fn scan_file_with_lines(
     let mut open_wrapped_ref: Option<OpenRef> = None;
     let mut pending_leading_ref: Option<OpenRef> = None;
 
+    let pfx = if tag_prefix.is_empty() {
+        "@"
+    } else {
+        tag_prefix
+    };
+
     for slice in lines {
-        // Skip lines starting strictly inside a multiline string literal or Markdown fenced code block
+        // Skip lines inside a multiline string literal or Markdown fenced code block,
+        // while still scanning code/comments after a multiline literal closes mid-line.
         let parsed_comment = if in_block_comment.is_none()
-            && byte_is_masked(slice.start_byte, literal_ranges, is_markdown)
+            && let Some(mask_end) = covering_mask_end(slice.start_byte, literal_ranges, is_markdown)
         {
-            None
+            let line_end_byte = slice.start_byte + slice.text.len();
+            if is_markdown || mask_end >= line_end_byte {
+                None
+            } else {
+                let rel = mask_end - slice.start_byte;
+                if slice.text.is_char_boundary(rel)
+                    && let Some(hit) = scan_code_line_for_comment(
+                        &slice.text[rel..],
+                        mask_end,
+                        literal_ranges,
+                        syntax,
+                    )
+                {
+                    if let Some(delim) = hit.opens_block {
+                        let indent = slice
+                            .text
+                            .chars()
+                            .take_while(|c| *c == ' ' || *c == '\t')
+                            .collect();
+                        in_block_comment = Some((delim, indent));
+                    }
+                    let body = hit.body.trim();
+                    if body.starts_with(pfx) {
+                        Some(ParsedComment {
+                            prefix: hit.marker.to_string(),
+                            suffix: hit.suffix.to_string(),
+                            body: body.to_string(),
+                            is_inline_after_code: true,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
         } else {
             parse_comment_line(
                 slice.text,
@@ -1213,6 +1268,23 @@ pub fn scan_file_with_lines(
                     &mut file_scopes,
                     &mut result.scopes,
                 );
+                if let Some(prev_r) = open_wrapped_ref.take() {
+                    result.diagnostics.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: DiagnosticCode::RefUnclosed,
+                        message: format!(
+                            "unclosed `@ref.begin {}` starting at line {}",
+                            prev_r.reference.target, prev_r.reference.span.start_line
+                        ),
+                        file: Some(rel_path.to_string()),
+                        line: Some(prev_r.reference.span.start_line),
+                        scope_id: prev_r.reference.source_scope,
+                        hint: Some(
+                            "Add a matching `@ref.end` comment before opening another `@ref.begin`"
+                                .to_string(),
+                        ),
+                    });
+                }
 
                 let enclosing = current_enclosing_scope(&explicit_stack, &file_scopes);
                 if let Some(r) = parse_ref_directive(
@@ -1220,12 +1292,22 @@ pub fn scan_file_with_lines(
                     RefStyle::Wrapped,
                     rel_path,
                     slice,
-                    enclosing,
+                    enclosing.clone(),
                 ) {
                     open_wrapped_ref = Some(OpenRef {
                         reference: r,
                         intent_lines: Vec::new(),
                         awaiting_code_line: false,
+                    });
+                } else {
+                    result.diagnostics.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: DiagnosticCode::RefUnclosed,
+                        message: "`@ref.begin` is missing a target Scope ID".to_string(),
+                        file: Some(rel_path.to_string()),
+                        line: Some(slice.line_no),
+                        scope_id: enclosing,
+                        hint: Some("Specify `@ref.begin <target_scope> <hash>`".to_string()),
                     });
                 }
                 continue;

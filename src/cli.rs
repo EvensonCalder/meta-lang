@@ -1,14 +1,16 @@
 // @scope.file cli.dispatch
-// @hash sha256:d6b21e13bcc6ffeb
+// @hash sha256:7e665ebcb19785b8
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:680793a673896c28
-// @ref default core.hash sha256:1debc72fe57cd100
-// @ref default core.validator sha256:fbbc36fa82da5f18
-// @ref default core.graph sha256:88a1f4cb45a31cba
-// @ref default core.prompt sha256:fc9473ecc6bcf889
+// @ref default core.index sha256:bb244195b683fea6
+// @ref default core.hash sha256:322bf7ce71f6c7d3
+// @ref default core.validator sha256:80483cf9f8bd8670
+// @ref default core.graph sha256:7eac82c994a7f7c1
+// @ref default core.prompt sha256:1e8f7447ac264c30
 // @ref default render.dispatch sha256:7b979e602e73e21f
+// @ref default render.mermaid sha256:667afb4c4ec4e6ae
+// @ref default render.text sha256:b93b4ae7342b9c97
 // CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,7 +72,7 @@ fn write_stdout(args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
 #[derive(Debug, Parser)]
 #[command(
     version = LONG_VERSION,
-    about = "AI-native, language-agnostic code intent and dependency tracking CLI"
+    about = "Companion CLI for Meta-lang — AI-native code intent and dependency contract system"
 )]
 pub struct Cli {
     /// Project root directory (defaults to nearest ancestor with `.mela/`, or CWD)
@@ -168,7 +170,7 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
         format: BasicFormat,
 
-        /// Treat warnings as errors and surface ambiguous/unresolved calls
+        /// Promote policy warnings (intent max_lines, external dep mismatches) to errors and surface unresolved calls (UnreferencedCall stays a warning unless configured)
         #[arg(long)]
         strict: bool,
     },
@@ -258,9 +260,9 @@ pub enum Commands {
         #[arg(short, long)]
         depth: Option<usize>,
 
-        /// Navigation direction
-        #[arg(long, value_enum, default_value_t = GraphDirectionArg::Down)]
-        direction: GraphDirectionArg,
+        /// Navigation direction [default: `down` for the project graph, `both` when a focus Scope is given]
+        #[arg(long, value_enum)]
+        direction: Option<GraphDirectionArg>,
 
         /// Detail expansion level (`none`: IDs, `file:start-end` & hashes; `summary`: + 1-line Intent & rationale; `full`: + full Intent)
         #[arg(short = 'e', long, value_enum, default_value_t = GraphExpandArg::None)]
@@ -549,12 +551,11 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             let index = ProjectIndex::build_for_query(&root, &[], &cfg, false)?;
             let effective_depth = depth.unwrap_or(cfg.graph.default_depth);
-            let effective_dir: NavDirection =
-                if focus.is_some() && direction == GraphDirectionArg::Down {
-                    NavDirection::Both
-                } else {
-                    direction.into()
-                };
+            let effective_dir: NavDirection = match direction {
+                Some(d) => d.into(),
+                None if focus.is_some() => NavDirection::Both,
+                None => NavDirection::Down,
+            };
 
             let mut graph = build_graph_data(
                 &index,
@@ -712,10 +713,14 @@ fn resolve_check_paths(root: &Path, cwd: &Path, paths: &[PathBuf]) -> Result<Vec
     for p in paths {
         let candidate = if p.is_absolute() {
             p.clone()
-        } else if cwd.join(p).exists() {
-            cwd.join(p)
         } else {
-            root.join(p)
+            let from_cwd = cwd.join(p);
+            if from_cwd.exists() && canonical_path(&from_cwd).is_ok_and(|abs| abs.starts_with(root))
+            {
+                from_cwd
+            } else {
+                root.join(p)
+            }
         };
         if !candidate.exists() {
             bail!("path `{}` does not exist", p.display());
@@ -1048,12 +1053,7 @@ fn cmd_status(
         let explicitly_ignored = index
             .ignored_symbol_spans
             .iter()
-            .any(|(f, s, e)| f == &sym.file && *s <= sym.start_line && sym.end_line <= *e)
-            || index.ignored_symbol_lines.iter().any(|(f, line)| {
-                f == &sym.file
-                    && *line < sym.start_line
-                    && sym.attr_start_line.min(sym.start_line) <= *line + 3
-            });
+            .any(|(f, s, e)| f == &sym.file && *s <= sym.start_line && sym.end_line <= *e);
         if explicitly_ignored {
             continue;
         }
@@ -1392,7 +1392,21 @@ impl QueryGroup {
         if raw_parts.is_empty() {
             return None;
         }
-        let alts: Vec<String> = raw_parts.iter().map(|part| part.to_lowercase()).collect();
+        let mut alts: Vec<String> = Vec::new();
+        for part in &raw_parts {
+            let low = part.to_lowercase();
+            if !alts.contains(&low) {
+                alts.push(low);
+            }
+            let words = split_identifier_words(part);
+            if words.len() >= 2 {
+                for variant in [words.join("_"), words.join("-"), words.join("")] {
+                    if !alts.contains(&variant) {
+                        alts.push(variant);
+                    }
+                }
+            }
+        }
         let build = |pattern: &str| {
             regex::RegexBuilder::new(pattern)
                 .case_insensitive(true)
@@ -1609,9 +1623,11 @@ fn cmd_search(
             .count();
         let id_l = s.id.to_lowercase();
         let file_l = s.span.file.to_lowercase();
+        let sym_l = s.symbol_name.as_deref().map(str::to_lowercase);
         let id_exact_bonus = usize::from(all_alts.iter().any(|alt| {
             id_l == *alt
                 || id_l.ends_with(&format!(".{alt}"))
+                || sym_l.as_deref() == Some(*alt)
                 || file_l == *alt
                 || file_l.ends_with(&format!("/{alt}"))
         })) * 20;

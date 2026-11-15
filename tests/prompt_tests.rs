@@ -57,3 +57,41 @@ fn custom_prompt_file_is_printed_verbatim_and_write_regenerates_it() {
     let boot = fs::read_to_string(root.join(".mela/bootstrap.md")).unwrap();
     assert!(boot.trim().len() > 100);
 }
+
+#[test]
+fn zh_prompt_interpolates_mode_max_lines_sections_focus_and_extra_rules() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    assert!(mela(root, &["init"]).0);
+
+    let cfg_path = root.join(".mela/config.toml");
+    let cfg_text = fs::read_to_string(&cfg_path)
+        .unwrap()
+        .replace("language = \"en\"", "language = \"zh\"")
+        .replace("max_lines = 0", "max_lines = 7")
+        .replace(
+            "required_sections = []",
+            "required_sections = [\"Invariant\"]",
+        )
+        .replace(
+            "extra_rules = []",
+            "extra_rules = [\"禁止跨层直接访问数据库\"]",
+        );
+    fs::write(&cfg_path, cfg_text).unwrap();
+
+    let (ok, _) = mela(root, &["prompt", "--write"]);
+    assert!(ok);
+    let zh = fs::read_to_string(root.join(".mela/prompt.md")).unwrap();
+    assert!(
+        zh.contains("7 行以内"),
+        "missing max_lines in zh prompt: {zh}"
+    );
+    assert!(
+        zh.contains("Invariant"),
+        "missing required_sections in zh prompt: {zh}"
+    );
+    assert!(
+        zh.contains("禁止跨层直接访问数据库"),
+        "missing extra_rules in zh prompt: {zh}"
+    );
+}

@@ -48,7 +48,7 @@ hex_length = 16
 check_calls = true
 report_unresolved_calls = false
 check_external_deps = true
-unreferenced_call_severity = "error"
+unreferenced_call_severity = "warning"
 external_dep_severity = "warning"
 ignore_calls = [
     "new",

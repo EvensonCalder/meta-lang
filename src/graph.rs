@@ -1,8 +1,8 @@
 // @scope.file core.graph
-// @hash sha256:88a1f4cb45a31cba
+// @hash sha256:7eac82c994a7f7c1
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:680793a673896c28
+// @ref default core.index sha256:bb244195b683fea6
 // @ref default core.model sha256:2582de1523e27248
 // Tarjan SCC cycle detector, bidirectional navigator, and token-budgeted context builder.
 
@@ -298,7 +298,7 @@ pub fn build_graph_data(
     }
 
     let top_roots: BTreeSet<String> = compute_top_roots(index).into_iter().collect();
-    let roots = select_roots(index, focus);
+    let roots = select_roots(index, focus, direction);
     let visited_depths = bfs_reachable(index, &roots, max_depth, direction, focus.is_some());
 
     let mut nodes = Vec::new();
@@ -341,35 +341,83 @@ pub fn build_graph_data(
                 is_root,
             });
         } else {
-            // External dependency node
-            let ver = index
+            let is_ext_pkg = index.edges.iter().any(|e| e.is_external && e.to == *id);
+            let stale_outgoing = index
                 .edges
                 .iter()
-                .find(|e| e.to == *id)
-                .and_then(|e| e.declared_version.clone());
-            nodes.push(GraphNode {
-                id: id.clone(),
-                kind: "external".to_string(),
-                is_external: true,
-                file: None,
-                start_line: None,
-                end_line: None,
-                computed_hash: ver.clone(),
-                declared_hash: ver,
-                hash_status: "external".to_string(),
-                intent: "External package dependency".to_string(),
-                parent: None,
-                children: Vec::new(),
-                stale_outgoing: 0,
-                stale_incoming: index
+                .filter(|e| e.from == *id && e.stale)
+                .count();
+            let stale_incoming = index
+                .edges
+                .iter()
+                .filter(|e| e.to == *id && e.stale)
+                .count();
+            if is_ext_pkg {
+                let ver = index
                     .edges
                     .iter()
-                    .filter(|e| e.to == *id && e.stale)
-                    .count(),
-                scc_id: None,
-                depth,
-                is_root: false,
-            });
+                    .find(|e| e.is_external && e.to == *id)
+                    .and_then(|e| e.declared_version.clone());
+                nodes.push(GraphNode {
+                    id: id.clone(),
+                    kind: "external".to_string(),
+                    is_external: true,
+                    file: None,
+                    start_line: None,
+                    end_line: None,
+                    computed_hash: ver.clone(),
+                    declared_hash: ver,
+                    hash_status: "external".to_string(),
+                    intent: "External package dependency".to_string(),
+                    parent: None,
+                    children: Vec::new(),
+                    stale_outgoing,
+                    stale_incoming,
+                    scc_id: None,
+                    depth,
+                    is_root: false,
+                });
+            } else if let Some(rel_file) = id.strip_prefix("file:") {
+                nodes.push(GraphNode {
+                    id: id.clone(),
+                    kind: "file".to_string(),
+                    is_external: false,
+                    file: Some(rel_file.to_string()),
+                    start_line: None,
+                    end_line: None,
+                    computed_hash: None,
+                    declared_hash: None,
+                    hash_status: "unscoped".to_string(),
+                    intent: "Unscoped file reference source".to_string(),
+                    parent: None,
+                    children: Vec::new(),
+                    stale_outgoing,
+                    stale_incoming,
+                    scc_id: None,
+                    depth,
+                    is_root: false,
+                });
+            } else {
+                nodes.push(GraphNode {
+                    id: id.clone(),
+                    kind: "missing".to_string(),
+                    is_external: false,
+                    file: None,
+                    start_line: None,
+                    end_line: None,
+                    computed_hash: None,
+                    declared_hash: None,
+                    hash_status: "missing".to_string(),
+                    intent: "Unresolved target Scope".to_string(),
+                    parent: None,
+                    children: Vec::new(),
+                    stale_outgoing,
+                    stale_incoming,
+                    scc_id: None,
+                    depth,
+                    is_root: false,
+                });
+            }
         }
     }
 
@@ -411,7 +459,7 @@ pub fn build_context_view(
     } else {
         NavDirection::Down
     };
-    let roots = select_roots(index, focus);
+    let roots = select_roots(index, focus, dir);
     let visited = bfs_reachable(index, &roots, max_depth, dir, true);
     let scc_groups = detect_dependency_sccs(index)
         .into_iter()
@@ -514,7 +562,7 @@ pub fn build_context_view(
             incoming_callers,
         };
 
-        let item_tokens = estimate_item_tokens(&candidate);
+        let item_tokens = estimate_item_tokens(&candidate, reverse);
         if let Some(budget) = token_budget
             && !items.is_empty()
             && used_tokens + item_tokens > budget
@@ -540,7 +588,7 @@ pub fn build_context_view(
     }
 }
 
-fn select_roots(index: &ProjectIndex, focus: Option<&str>) -> Vec<String> {
+fn select_roots(index: &ProjectIndex, focus: Option<&str>, direction: NavDirection) -> Vec<String> {
     if let Some(f) = focus {
         if index.scopes.contains_key(f) {
             return vec![f.to_string()];
@@ -575,7 +623,68 @@ fn select_roots(index: &ProjectIndex, focus: Option<&str>) -> Vec<String> {
         return Vec::new();
     }
 
-    compute_top_roots(index)
+    if direction == NavDirection::Up {
+        compute_leaf_roots(index)
+    } else {
+        compute_top_roots(index)
+    }
+}
+
+fn compute_leaf_roots(index: &ProjectIndex) -> Vec<String> {
+    if index.scopes.is_empty() {
+        return Vec::new();
+    }
+
+    let mut leaves: Vec<String> = index
+        .scopes
+        .values()
+        .filter(|s| {
+            s.children.is_empty()
+                && !index.edges.iter().any(|e| {
+                    (e.kind == RelationKind::Implements
+                        && e.to == s.id
+                        && e.from != s.id
+                        && index.scopes.contains_key(&e.from))
+                        || (!e.is_external
+                            && e.kind == RelationKind::Depends
+                            && e.from == s.id
+                            && e.to != s.id
+                            && index.scopes.contains_key(&e.to))
+                })
+        })
+        .map(|s| s.id.clone())
+        .collect();
+
+    let mut reachable = bfs_reachable(index, &leaves, usize::MAX, NavDirection::Up, true);
+    while index.scopes.keys().any(|id| !reachable.contains_key(id)) {
+        let next_leaf = index
+            .scopes
+            .values()
+            .find(|s| s.children.is_empty() && !reachable.contains_key(&s.id))
+            .or_else(|| {
+                index
+                    .scopes
+                    .values()
+                    .find(|s| !reachable.contains_key(&s.id))
+            });
+        let Some(seed) = next_leaf else {
+            break;
+        };
+        let seed_id = seed.id.clone();
+        let extra = bfs_reachable(
+            index,
+            std::slice::from_ref(&seed_id),
+            usize::MAX,
+            NavDirection::Up,
+            true,
+        );
+        for (k, v) in extra {
+            reachable.entry(k).or_insert(v);
+        }
+        leaves.push(seed_id);
+    }
+
+    leaves
 }
 
 fn compute_top_roots(index: &ProjectIndex) -> Vec<String> {
@@ -736,16 +845,19 @@ pub fn estimate_tokens(s: &str) -> usize {
     (ascii_bytes / 4) + non_ascii_chars + 1
 }
 
-fn estimate_item_tokens(item: &ContextItem) -> usize {
+fn estimate_item_tokens(item: &ContextItem, reverse: bool) -> usize {
     let mut total = estimate_tokens(&item.id)
         + estimate_tokens(&item.location)
         + estimate_tokens(&item.intent)
         + 16;
-    for c in &item.outgoing_calls {
-        total += estimate_tokens(&c.peer) + estimate_tokens(&c.intent) + 6;
-    }
-    for c in &item.incoming_callers {
-        total += estimate_tokens(&c.peer) + estimate_tokens(&c.intent) + 6;
+    if reverse {
+        for c in &item.incoming_callers {
+            total += estimate_tokens(&c.peer) + estimate_tokens(&c.intent) + 6;
+        }
+    } else {
+        for c in &item.outgoing_calls {
+            total += estimate_tokens(&c.peer) + estimate_tokens(&c.intent) + 6;
+        }
     }
     total
 }

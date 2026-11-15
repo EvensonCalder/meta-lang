@@ -1,10 +1,11 @@
 // @scope.file adapter.dispatch
-// @hash sha256:ca0f9ae1646f507a
+// @hash sha256:8977c8a8d2d0397f
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default adapter.treesitter sha256:b85d11d38d291226
-// @ref default adapter.zero sha256:9da606db0724b706
+// @ref default adapter.treesitter sha256:acc1373f7929dfbf
+// @ref default adapter.zero sha256:1011ec507475c9b4
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.model sha256:2582de1523e27248
+// @ref default core.scanner sha256:5771b2461bf166f8
 // Dispatches file analysis between Tree-sitter language adapters and `zero` mode.
 
 #[cfg(feature = "treesitter")]
@@ -229,11 +230,16 @@ pub fn bind_scopes_with_lines(
                     if scope.kind == "unit" {
                         scope.kind = sym.kind.clone();
                     }
-                } else if let Some((end_line, end_byte)) = zero::fallback_block_end_with_lines(
+                } else if let Some((end_line, end_byte)) = zero::fallback_block_end_bounded(
                     rel_path,
                     source,
                     lines,
                     scope.header_end_line,
+                    scope_starts
+                        .iter()
+                        .copied()
+                        .filter(|&s| s > scope.header_end_line)
+                        .min(),
                 ) {
                     scope.span.end_line = end_line;
                     scope.span.end_byte = end_byte;

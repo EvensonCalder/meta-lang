@@ -858,4 +858,69 @@ fn search_indexes_inner_symbols_camelcase_and_explain_alias() {
     );
     assert!(exp.status.success(), "{}", stderr(&exp));
     assert!(stdout(&exp).contains("auth.verify_token"));
+
+    // Bug C1 + G1: `mela graph <focus> --direction down` keeps outgoing direction (unlike default `both`),
+    // and `file:<path>` references serialize with `kind: "file", is_external: false`!
+    fs::write(
+        root.join("src/caller.py"),
+        "# @scope api.entry\n\
+         # @hash pending\n\
+         # @ref default auth.verify_token sha256:0000000000000000\n\
+         # @ref default file:src/module_file.py\n\
+         # Entry endpoint.\n\
+         def entry(tok: str) -> bool:\n\
+         \x20   return True\n",
+    )
+    .unwrap();
+    let _ = run(MELA, &root, &["hash", "--write"]);
+    let g_down = run(
+        MELA,
+        &root,
+        &[
+            "--color",
+            "never",
+            "graph",
+            "auth.verify_token",
+            "--direction",
+            "down",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(g_down.status.success(), "{}", stderr(&g_down));
+    let g_down_json: serde_json::Value = serde_json::from_str(&stdout(&g_down)).unwrap();
+    let down_ids: Vec<&str> = g_down_json["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert!(
+        !down_ids.contains(&"api.entry"),
+        "explicit `--direction down` on focus must not include upstream caller `api.entry`: {down_ids:?}"
+    );
+
+    let g_caller = run(
+        MELA,
+        &root,
+        &[
+            "--color",
+            "never",
+            "graph",
+            "api.entry",
+            "--direction",
+            "down",
+            "--format",
+            "json",
+        ],
+    );
+    let g_caller_json: serde_json::Value = serde_json::from_str(&stdout(&g_caller)).unwrap();
+    let file_node = g_caller_json["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "file:src/module_file.py")
+        .expect("file: node present");
+    assert_eq!(file_node["kind"], "file");
+    assert_eq!(file_node["is_external"], false);
 }

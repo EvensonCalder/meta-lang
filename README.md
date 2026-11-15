@@ -1,9 +1,10 @@
 # Meta-lang (`mela` / `melao`)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/CLI-v0.1.1-0f766e.svg)](CHANGELOG.md)
+[![Spec](https://img.shields.io/badge/Spec-0.1-2563eb.svg)](docs/SPEC.md)
+[![CLI](https://img.shields.io/badge/CLI-v0.1.1-0f766e.svg)](CHANGELOG.md)
 
-**Meta-lang** is a lightweight Rust CLI that helps AI coding agents and engineers preserve **design intent** and verify **cross-module dependencies** directly through ordinary source comments.
+**Meta-lang** is an AI-native, language-agnostic **code annotation specification and architecture context system** that helps AI coding agents and engineers preserve **design intent** and track **cross-module dependency contracts** directly inside ordinary source comments—paired with fast, near-zero-overhead companion tools (`mela` and `melao`) for deterministic verification and graph queries.
 
 ---
 
@@ -16,8 +17,8 @@ Source code records *what* executes today, not *why* a boundary was drawn or *wh
 
 Meta-lang addresses both problems without introducing a custom language, background daemon, or external database. Every governed unit (**Scope**) carries a brief, high-signal comment explaining its non-obvious intent alongside a deterministic content hash (`@hash`). Whenever another unit depends on it (**Reference**), it records the target's hash (`@ref`).
 
-The division of labor between the CLI and the author (human or AI) is strict by design:
-- **`mela` handles mechanics**: `mela hash --write` computes normalized `ScopeHash` values automatically, and `mela check` pinpoints any caller whose `@ref` now points to an older upstream behavior.
+The division of labor between the companion tools (`mela` / `melao`) and the author (human or AI) is strict by design:
+- **Companion tools handle mechanics**: `mela hash --write` computes normalized `ScopeHash` values automatically, and `mela check` pinpoints any caller whose `@ref` now points to an older upstream behavior.
 - **Authors own semantics**: `mela` **never** silently rewrites `@ref` hashes. Updating a Reference Hash inside caller `B` requires reviewing compatibility—and crucially, doing so **never** changes `B`'s own `ScopeHash`, so updates never cascade needlessly across `A -> B -> C` or diverge on cyclic dependencies.
 
 ---
@@ -44,7 +45,7 @@ def get_profile(token: str, secret: str) -> dict:
     return load_profile(verify_token(token, secret))
 ```
 
-Two binaries ship from the same crate, reflecting an explicit **accuracy-vs.-overhead trade-off**:
+Meta-lang's companion tooling ships as two binaries from the same crate, reflecting an explicit **accuracy-vs.-overhead trade-off**:
 
 - **`melao` (Near-Zero Extra Overhead)**: Runs in pure language-agnostic lexical mode across *any* language with comments (and can be built without C grammars via `cargo build --release --no-default-features --bin melao`). It delivers deterministic `ScopeHash` calculation, stale `@ref` propagation, and architecture graph queries with virtually zero parsing overhead.
 - **`mela` (Lightweight Syntax Adaptation, Never a Compiler)**: Adds fast single-pass Tree-sitter adapters (`Rust`, `Python`, `Go`, `TypeScript`, `JavaScript`, plus Markdown specs) for declaration spans, inner-symbol `mela search` indexing, and high-confidence call hints—without attempting expensive compiler-grade type inference.
@@ -90,7 +91,7 @@ Full per-run tables, brownfield onboarding ROI, and trace-tuning notes are docum
 
 ## Versioning & Documentation
 
-To keep source comments minimal and hash values stable across CLI upgrades, Meta-lang decouples **CLI software releases** (`v0.1.x`) from its **Annotation Specification** (`0.1`) and **Workspace Data Specification** (`0.1`), declaring versions exclusively inside `.mela/config.toml`.
+To keep source comments minimal and hash values stable across tool upgrades, Meta-lang decouples its core **Annotation Specification** (`0.1`) and **Workspace Data Specification** (`0.1`) from companion **CLI releases** (`v0.1.x`), declaring versions exclusively inside `.mela/config.toml`.
 
 - **Architecture & Self-Hosting**: [`DESIGN.md`](DESIGN.md) (this repository governs itself—try running `mela context` or `mela check --strict` at the repo root)
 - **Normative Specifications**: [`docs/ANNOTATION_SPEC.md`](docs/ANNOTATION_SPEC.md) · [`docs/DATA_SPEC.md`](docs/DATA_SPEC.md) · [`docs/SPEC.md`](docs/SPEC.md)

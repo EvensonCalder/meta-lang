@@ -1,9 +1,9 @@
 // @scope.file core.validator
-// @hash sha256:fbbc36fa82da5f18
+// @hash sha256:80483cf9f8bd8670
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:680793a673896c28
+// @ref default core.index sha256:bb244195b683fea6
 // @ref default core.model sha256:2582de1523e27248
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 
@@ -125,13 +125,6 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                 .or_default()
                 .push(s);
         }
-        let mut ignored_lines_by_file: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (f, line) in &index.ignored_symbol_lines {
-            ignored_lines_by_file
-                .entry(f.as_str())
-                .or_default()
-                .push(*line);
-        }
         for sym in &index.symbols {
             if !matches!(sym.kind.as_str(), "fn" | "method") {
                 continue;
@@ -140,20 +133,13 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                 continue;
             }
             let explicitly_ignored =
-                if let Some(spans) = ignored_spans_by_file.get(sym.file.as_str()) {
-                    spans
-                        .iter()
-                        .any(|(s, e)| *s <= sym.start_line && sym.end_line <= *e)
-                } else {
-                    ignored_lines_by_file
-                        .get(sym.file.as_str())
-                        .is_some_and(|lines| {
-                            lines.iter().any(|line| {
-                                *line < sym.start_line
-                                    && sym.attr_start_line.min(sym.start_line) <= *line + 3
-                            })
-                        })
-                };
+                ignored_spans_by_file
+                    .get(sym.file.as_str())
+                    .is_some_and(|spans| {
+                        spans
+                            .iter()
+                            .any(|(s, e)| *s <= sym.start_line && sym.end_line <= *e)
+                    });
             if explicitly_ignored {
                 continue;
             }
@@ -183,6 +169,8 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
             }
         }
     }
+
+    let raw_parents = compute_raw_parents(&index.scopes, cfg.scope.hierarchy_by_id);
 
     // 2. Validate every declared Scope
     for scope in index.scopes.values() {
@@ -311,7 +299,7 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
                             .to_string(),
                     ),
                 });
-            } else if parent_reaches(&index.scopes, ep, &scope.id) {
+            } else if parent_reaches(&raw_parents, index.scopes.len(), ep, &scope.id) {
                 diags.push(Diagnostic {
                     severity: Severity::Error,
                     code: DiagnosticCode::ParentCycle,
@@ -685,36 +673,102 @@ pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) ->
         .filter(|d| d.severity == Severity::Info)
         .count();
 
+    let (scope_count, reference_count, scanned_files) = match &index.focus_files {
+        Some(focus) => (
+            index
+                .scopes
+                .values()
+                .filter(|s| focus.contains(&s.span.file))
+                .count(),
+            index
+                .references
+                .iter()
+                .filter(|r| focus.contains(&r.span.file))
+                .count(),
+            focus.len(),
+        ),
+        None => (
+            index.scopes.len(),
+            index.references.len(),
+            index.scanned_files,
+        ),
+    };
+
     CheckReport {
         root: index.root.display().to_string(),
         valid: error_count == 0,
         error_count,
         warning_count,
         info_count,
-        scope_count: index.scopes.len(),
-        reference_count: index.references.len(),
-        scanned_files: index
-            .focus_files
-            .as_ref()
-            .map_or(index.scanned_files, |s| s.len()),
+        scope_count,
+        reference_count,
+        scanned_files,
         diagnostics: diags,
         snippets,
     }
 }
 
-fn parent_reaches(scopes: &BTreeMap<String, Scope>, start: &str, goal: &str) -> bool {
+fn compute_raw_parents<'a>(
+    scopes: &'a BTreeMap<String, Scope>,
+    hierarchy_by_id: bool,
+) -> HashMap<&'a str, &'a str> {
+    let mut by_file: HashMap<&str, Vec<&Scope>> = HashMap::new();
+    for s in scopes.values() {
+        by_file.entry(s.span.file.as_str()).or_default().push(s);
+    }
+    let mut raw: HashMap<&'a str, &'a str> = HashMap::new();
+    for s in scopes.values() {
+        if let Some(ep) = &s.explicit_parent {
+            if let Some((target_id, _)) = scopes.get_key_value(ep.as_str()) {
+                raw.insert(s.id.as_str(), target_id.as_str());
+            }
+            continue;
+        }
+        let physical_parent = by_file[s.span.file.as_str()]
+            .iter()
+            .copied()
+            .filter(|cand| {
+                cand.id != s.id
+                    && cand.span.start_line <= s.span.start_line
+                    && cand.span.end_line >= s.span.end_line
+                    && (cand.span.start_line < s.span.start_line
+                        || cand.span.end_line > s.span.end_line)
+            })
+            .min_by_key(|cand| cand.span.end_line.saturating_sub(cand.span.start_line));
+        if let Some(pp) = physical_parent {
+            raw.insert(s.id.as_str(), pp.id.as_str());
+            continue;
+        }
+        if hierarchy_by_id {
+            let mut prefix = s.id.as_str();
+            while let Some((head, _)) = prefix.rsplit_once('.') {
+                if let Some((target_id, _)) = scopes.get_key_value(head) {
+                    raw.insert(s.id.as_str(), target_id.as_str());
+                    break;
+                }
+                prefix = head;
+            }
+        }
+    }
+    raw
+}
+
+fn parent_reaches(
+    raw_parents: &HashMap<&str, &str>,
+    max_steps: usize,
+    start: &str,
+    goal: &str,
+) -> bool {
     let mut cur = Some(start);
     let mut depth = 0usize;
     while let Some(id) = cur {
         if id == goal {
             return true;
         }
-        if depth > scopes.len() {
+        if depth > max_steps {
             break;
         }
-        cur = scopes
-            .get(id)
-            .and_then(|s| s.explicit_parent.as_deref().or(s.parent.as_deref()));
+        cur = raw_parents.get(id).copied();
         depth += 1;
     }
     false
@@ -859,6 +913,7 @@ impl<'a> FileSymbols<'a> {
 }
 
 /// Call-resolution facts about a candidate Scope.
+#[derive(Clone)]
 struct CandidateInfo {
     is_method: bool,
     owner: Option<String>,
@@ -896,6 +951,25 @@ fn type_base_name(t: &str) -> &str {
     t.split(['<', '[', ' ']).next().unwrap_or(t)
 }
 
+#[derive(Clone)]
+struct CandidateEntry<'a> {
+    scope: &'a Scope,
+    info: CandidateInfo,
+}
+
+fn push_module_dir_name(raw_names: &mut Vec<String>, file_path: &str, file_stem: &str) {
+    let is_barrel = matches!(file_stem, "mod" | "lib" | "__init__" | "index");
+    let is_go_pkg = file_path.ends_with(".go");
+    if (is_barrel || is_go_pkg)
+        && let Some((dir, _)) = file_path.rsplit_once('/')
+    {
+        let dir_leaf = dir.rsplit('/').next().unwrap_or(dir);
+        if dir_leaf != "src" {
+            raw_names.push(dir_leaf.to_string());
+        }
+    }
+}
+
 impl CandidateInfo {
     fn build(scope: &Scope, syms: &FileSymbols<'_>, namespace: Option<&String>) -> Self {
         let bound = syms.scope_symbol(scope);
@@ -915,11 +989,10 @@ impl CandidateInfo {
             .rsplit('/')
             .next()
             .unwrap_or(&scope.span.file);
-        raw_names.push(file_name.split('.').next().unwrap_or(file_name).to_string());
-        if !(is_method && owner.is_some())
-            && let Some((dir, _)) = scope.span.file.rsplit_once('/')
-        {
-            raw_names.push(dir.rsplit('/').next().unwrap_or(dir).to_string());
+        let file_stem = file_name.split('.').next().unwrap_or(file_name);
+        raw_names.push(file_stem.to_string());
+        if !(is_method && owner.is_some()) {
+            push_module_dir_name(&mut raw_names, &scope.span.file, file_stem);
         }
         raw_names.extend(owner.clone());
         raw_names.extend(namespace.cloned());
@@ -930,6 +1003,53 @@ impl CandidateInfo {
             container_base,
             names,
         }
+    }
+
+    fn build_for_whole_file_symbol(
+        scope: &Scope,
+        sym: &AstSymbol,
+        is_method: bool,
+        syms: &FileSymbols<'_>,
+        namespace: Option<&String>,
+    ) -> Option<Self> {
+        let container_base = syms
+            .container_of(sym)
+            .map(|c| type_base_name(&c.name).to_string());
+        let owner = sym.owner.clone().or_else(|| container_base.clone());
+        if is_method {
+            if !matches!(sym.kind.as_str(), "fn" | "method") {
+                return None;
+            }
+            let owner_name = owner.as_ref()?;
+            let names = HashSet::from([norm_ident(owner_name)]);
+            return Some(CandidateInfo {
+                is_method: true,
+                owner,
+                container_base,
+                names,
+            });
+        }
+        if !matches!(sym.kind.as_str(), "fn" | "class") {
+            return None;
+        }
+        let mut raw_names: Vec<String> = scope.id.split('.').map(str::to_string).collect();
+        let file_name = scope
+            .span
+            .file
+            .rsplit('/')
+            .next()
+            .unwrap_or(&scope.span.file);
+        let file_stem = file_name.split('.').next().unwrap_or(file_name);
+        raw_names.push(file_stem.to_string());
+        push_module_dir_name(&mut raw_names, &scope.span.file, file_stem);
+        raw_names.extend(namespace.cloned());
+        let names = raw_names.iter().map(|n| norm_ident(n)).collect();
+        Some(CandidateInfo {
+            is_method: false,
+            owner: None,
+            container_base: None,
+            names,
+        })
     }
 
     fn addressed_by(&self, qualifier_seg: &str) -> bool {
@@ -999,14 +1119,6 @@ fn check_ast_calls(
     ignored_spans_by_file: &HashMap<&str, Vec<(usize, usize)>>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let mut symbol_to_scopes: HashMap<String, Vec<&Scope>> = HashMap::new();
-    for scope in index.scopes.values() {
-        if let Some(sym) = &scope.symbol_name
-            && matches!(scope.kind.as_str(), "fn" | "method" | "unit" | "class")
-        {
-            symbol_to_scopes.entry(sym.clone()).or_default().push(scope);
-        }
-    }
     let ref_pairs: HashSet<(&str, &str)> = index
         .references
         .iter()
@@ -1022,19 +1134,68 @@ fn check_ast_calls(
         .collect();
     let empty = FileSymbols::default();
     let file_syms = |f: &str| symbols_by_file.get(f).unwrap_or(&empty);
-    let infos: HashMap<&str, CandidateInfo> = symbol_to_scopes
-        .values()
-        .flatten()
-        .map(|s| {
+
+    let mut scopes_by_file: HashMap<&str, Vec<&Scope>> = HashMap::new();
+    let mut symbol_to_candidates: HashMap<String, Vec<CandidateEntry<'_>>> = HashMap::new();
+    for scope in index.scopes.values() {
+        scopes_by_file
+            .entry(scope.span.file.as_str())
+            .or_default()
+            .push(scope);
+        if let Some(sym) = &scope.symbol_name
+            && matches!(scope.kind.as_str(), "fn" | "method" | "unit" | "class")
+        {
             let info = CandidateInfo::build(
-                s,
-                file_syms(&s.span.file),
-                index.file_namespaces.get(&s.span.file),
+                scope,
+                file_syms(&scope.span.file),
+                index.file_namespaces.get(&scope.span.file),
             );
-            (s.id.as_str(), info)
-        })
-        .collect();
-    let info = |s: &Scope| &infos[s.id.as_str()];
+            symbol_to_candidates
+                .entry(sym.clone())
+                .or_default()
+                .push(CandidateEntry { scope, info });
+        }
+    }
+
+    // Index callable symbols governed directly by `WholeFile` Scopes when no narrower Scope claims them
+    for (file, f_scopes) in &scopes_by_file {
+        if !f_scopes
+            .iter()
+            .any(|s| s.symbol_name.is_none() && s.boundary_style == BoundaryStyle::WholeFile)
+        {
+            continue;
+        }
+        let syms = file_syms(file);
+        let ns = index.file_namespaces.get(*file);
+        let ig_spans = ignored_spans_by_file.get(*file);
+        for (sym, &is_method) in syms.symbols.iter().zip(&syms.is_method) {
+            if ig_spans.is_some_and(|spans| {
+                spans
+                    .iter()
+                    .any(|(s, e)| *s <= sym.start_line && sym.end_line <= *e)
+            }) {
+                continue;
+            }
+            let Some(enc) = f_scopes
+                .iter()
+                .copied()
+                .filter(|s| s.span.start_line <= sym.start_line && sym.end_line <= s.span.end_line)
+                .min_by_key(|s| s.span.end_line.saturating_sub(s.span.start_line))
+            else {
+                continue;
+            };
+            if enc.symbol_name.is_none()
+                && enc.boundary_style == BoundaryStyle::WholeFile
+                && let Some(info) =
+                    CandidateInfo::build_for_whole_file_symbol(enc, sym, is_method, syms, ns)
+            {
+                symbol_to_candidates
+                    .entry(sym.name.clone())
+                    .or_default()
+                    .push(CandidateEntry { scope: enc, info });
+            }
+        }
+    }
 
     for call in &index.calls {
         let Some(caller_id) = &call.enclosing_scope else {
@@ -1077,10 +1238,10 @@ fn check_ast_calls(
             continue;
         }
 
-        let Some(candidates) = symbol_to_scopes.get(&call.short_name).or_else(|| {
+        let Some(candidates) = symbol_to_candidates.get(&call.short_name).or_else(|| {
             call.short_name
                 .starts_with('#')
-                .then(|| symbol_to_scopes.get(bare_short))
+                .then(|| symbol_to_candidates.get(bare_short))
                 .flatten()
         }) else {
             continue;
@@ -1103,21 +1264,40 @@ fn check_ast_calls(
         let narrowed: Vec<&Scope> = match qualifier {
             Qualifier::SelfLike if go_owner.is_some() => candidates
                 .iter()
-                .copied()
-                .filter(|s| {
-                    parent_dir(&s.span.file) == parent_dir(&call.file)
-                        && info(s).is_method
-                        && info(s).owner.as_deref() == go_owner
+                .filter(|c| {
+                    parent_dir(&c.scope.span.file) == parent_dir(&call.file)
+                        && c.info.is_method
+                        && c.info.owner.as_deref() == go_owner
                 })
+                .map(|c| c.scope)
                 .collect(),
             Qualifier::SelfLike => {
                 let syms = file_syms(&call.file);
-                let same_file: Vec<&Scope> = candidates
+                let same_file: Vec<&CandidateEntry<'_>> = candidates
                     .iter()
-                    .copied()
-                    .filter(|s| s.span.file == call.file)
+                    .filter(|c| c.scope.span.file == call.file && c.info.is_method)
                     .collect();
                 if let Some(c) = syms.innermost_container(call.line) {
+                    if call.qualifier.as_deref() != Some("super()") {
+                        let has_unscoped_override = syms.symbols.iter().any(|sym| {
+                            c.start_line < sym.start_line
+                                && sym.end_line <= c.end_line
+                                && (sym.name == call.short_name
+                                    || sym.name.strip_prefix('#') == Some(bare_short))
+                                && !same_file.iter().any(|cand| {
+                                    cand.scope.boundary_style != BoundaryStyle::WholeFile
+                                        && cand.scope.span.start_line <= sym.start_line
+                                        && sym.end_line <= cand.scope.span.end_line
+                                })
+                        });
+                        if has_unscoped_override
+                            && !same_file.iter().any(|cand| {
+                                cand.info.container_base.as_deref() == Some(type_base_name(&c.name))
+                            })
+                        {
+                            continue;
+                        }
+                    }
                     let owners = syms.owner_chain(c);
                     let class_prefix = (caller_scope.boundary_style != BoundaryStyle::WholeFile)
                         .then(|| {
@@ -1129,22 +1309,26 @@ fn check_ast_calls(
                         });
                     same_file
                         .into_iter()
-                        .filter(|s| {
-                            let in_owner = info(s)
+                        .filter(|cand| {
+                            let in_owner = cand
+                                .info
                                 .container_base
                                 .as_ref()
                                 .is_some_and(|cb| owners.contains(cb));
-                            let by_prefix = info(s).container_base.is_none()
+                            let by_prefix = cand.info.container_base.is_none()
+                                && c.start_line <= cand.scope.span.start_line
+                                && cand.scope.span.end_line <= c.end_line
                                 && class_prefix.is_some_and(|cp| {
-                                    s.id == cp
-                                        || s.id.starts_with(&format!("{cp}."))
-                                        || s.parent.as_deref() == Some(cp)
+                                    cand.scope.id == cp
+                                        || cand.scope.id.starts_with(&format!("{cp}."))
+                                        || cand.scope.parent.as_deref() == Some(cp)
                                 });
                             in_owner || by_prefix
                         })
+                        .map(|cand| cand.scope)
                         .collect()
                 } else {
-                    same_file
+                    Vec::new()
                 }
             }
             Qualifier::Named(qual) => {
@@ -1153,14 +1337,21 @@ fn check_ast_calls(
                     .rsplit([':', '.'])
                     .find(|seg| !seg.is_empty())
                     .unwrap_or(&stripped_qual);
-                let matched: Vec<&Scope> = candidates
+                let is_rs_dot_call = call.file.ends_with(".rs") && !call.callee_text.contains("::");
+                let eligible: Vec<&CandidateEntry<'_>> = candidates
                     .iter()
-                    .copied()
-                    .filter(|s| info(s).addressed_by(last_seg))
+                    .filter(|c| {
+                        !(is_rs_dot_call && c.scope.span.file.ends_with(".rs") && !c.info.is_method)
+                    })
+                    .collect();
+                let matched: Vec<&Scope> = eligible
+                    .iter()
+                    .filter(|c| c.info.addressed_by(last_seg))
+                    .map(|c| c.scope)
                     .collect();
                 if matched.is_empty() {
                     receiver_unmatched = true;
-                    candidates.clone()
+                    eligible.into_iter().map(|c| c.scope).collect()
                 } else {
                     matched
                 }
@@ -1168,18 +1359,17 @@ fn check_ast_calls(
             Qualifier::None { from_module_path } => {
                 let syms = file_syms(&call.file);
                 let is_go = call.file.ends_with(".go");
-                let reachable: Vec<&Scope> = candidates
+                let reachable: Vec<&CandidateEntry<'_>> = candidates
                     .iter()
-                    .copied()
-                    .filter(|s| !info(s).is_method)
-                    .filter(|s| !is_go || parent_dir(&s.span.file) == parent_dir(&call.file))
+                    .filter(|c| !c.info.is_method)
+                    .filter(|c| !is_go || parent_dir(&c.scope.span.file) == parent_dir(&call.file))
                     .collect();
                 let shadowed = !from_module_path
                     && syms.free_defs(&call.short_name).any(|sym| {
-                        !reachable.iter().any(|s| {
-                            s.span.file == call.file
-                                && s.span.start_line <= sym.start_line
-                                && sym.end_line <= s.span.end_line
+                        !reachable.iter().any(|c| {
+                            c.scope.span.file == call.file
+                                && c.scope.span.start_line <= sym.start_line
+                                && sym.end_line <= c.scope.span.end_line
                         })
                     });
                 if shadowed {
@@ -1187,21 +1377,22 @@ fn check_ast_calls(
                 }
                 let same_file: Vec<&Scope> = reachable
                     .iter()
-                    .copied()
-                    .filter(|s| s.span.file == call.file)
+                    .filter(|c| c.scope.span.file == call.file)
+                    .map(|c| c.scope)
                     .collect();
                 if !from_module_path && !same_file.is_empty() {
                     same_file
                 } else {
-                    reachable
+                    reachable.into_iter().map(|c| c.scope).collect()
                 }
             }
         };
 
-        // Exclude direct recursive self-call
+        // Exclude direct recursive self-call and deduplicate multiple symbols in the same Scope
+        let mut seen_scope_ids = HashSet::new();
         let non_self: Vec<&Scope> = narrowed
             .into_iter()
-            .filter(|s| &s.id != caller_id)
+            .filter(|s| &s.id != caller_id && seen_scope_ids.insert(s.id.as_str()))
             .collect();
 
         if non_self.is_empty() {

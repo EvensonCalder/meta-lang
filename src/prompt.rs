@@ -1,5 +1,5 @@
 // @scope.file core.prompt
-// @hash sha256:fc9473ecc6bcf889
+// @hash sha256:1e8f7447ac264c30
 // @implements spec.brownfield sha256:44849078acd64d96
 // Renders localized (`en`/`zh`) workflow prompts (`mela prompt` and `--bootstrap`).
 
@@ -240,21 +240,74 @@ fn render_prompt_zh(cfg: &MelaConfig, bin_name: &str) -> String {
         cfg.annotation.tag_prefix.as_str()
     };
 
+    let scope_mode_note = match cfg.language.mode {
+        AdapterMode::Zero => format!(
+            "本项目运行于 `zero`（语言无关）模式：请优先使用显式 `{pfx}scope.begin <id> ... {pfx}scope.end` 区块或整文件 `{pfx}scope.file <id>`。"
+        ),
+        AdapterMode::Auto => format!(
+            "已启用语言 AST 适配器：优先在声明（函数、结构体、类、模块）正上方书写 `{pfx}scope <id>`，或对任意片段使用 `{pfx}scope.begin <id> ... {pfx}scope.end`。"
+        ),
+    };
+
+    let required_sections = if cfg.intent.required_sections.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n   - 每个 Scope Intent 必须包含以下段落：{}\n",
+            cfg.intent.required_sections.join("、")
+        )
+    };
+
+    let max_lines = if cfg.intent.max_lines > 0 {
+        format!(
+            "\n   - 每个 Scope Intent 请控制在 {} 行以内。\n",
+            cfg.intent.max_lines
+        )
+    } else {
+        String::new()
+    };
+
+    let focus = if cfg.prompt.focus_areas.is_empty() {
+        String::new()
+    } else {
+        let items = cfg
+            .prompt
+            .focus_areas
+            .iter()
+            .map(|f| format!("- {f}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("\n### 项目关注重点\n{items}\n")
+    };
+
+    let extra = if cfg.prompt.extra_rules.is_empty() {
+        String::new()
+    } else {
+        let items = cfg
+            .prompt
+            .extra_rules
+            .iter()
+            .map(|r| format!("- {r}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("\n### 项目自定义规则\n{items}\n")
+    };
+
     format!(
         r#"# Meta-lang AI 协作与注释规范（{project_name}）
 
-本项目使用 `{bin}` 管理代码设计意图（`Intent`）与局部依赖版本（`Hash`）。
+本项目使用 `{bin}` 管理代码设计意图（`Intent`）与局部依赖版本（`Hash`）。{scope_mode_note}
 
 ## 1. 核心职责划分
 
-1. **Scope（管辖域）**：对高层规范、核心模块、类型和函数建立 Scope 并编写高信息密度 Intent（语言：`{lang}`）。
+1. **Scope（管辖域）**：对高层规范、核心模块、类型和函数建立 Scope 并编写高信息密度 Intent（语言：`{lang}`）。{required_sections}{max_lines}
    - **Scope Hash 由 `{bin} hash --write` 自动计算与回写**，切勿手算。
 2. **Reference（引用）**：调用其他 Scope 或外部依赖时声明 `{pfx}ref`（实现高层 Spec 时声明 `{pfx}implements`）。
    - **Reference Hash 必须由 AI 显式填写与更新**（工具绝不静默覆盖）。
    - 支持单行说明 `{pfx}ref <target> <hash> : <调用理由>`、简写 `{pfx}ref default <target> <hash>`，且可将 `{pfx}ref` 集中写在函数 `{pfx}scope` 头部注释中以保持函数体整洁。
    - **关键防抖规则**：新增/删除 `{pfx}ref` 行（或修改 `: <理由>`）会改变本 Scope 的 `ScopeHash`，但**仅替换已有 `{pfx}ref` / `{pfx}implements` 行上的 Hash 值（如 `pending` -> `sha256:...`）绝不改变调用方自身的 `ScopeHash`**。若目标已有文档注释（JSDoc / `///` / Go doc），请将 `{pfx}scope` 块置于原文档注释**上方**（Go 中间空一行以兼容 `gofmt`）。
    - `.melaignore` 中排除的路径、`{pfx}scope.ignore` / `{pfx}scope.ignore-file` 豁免项及 `{pfx}ref.ignore <符号或Scope> [: <理由>]` 细粒度忽略项按预期跳过（`UnreferencedCall` 默认保持非阻塞 Warning，避免误报污染架构图）。
-
+{focus}{extra}
 ## 2. 标准 CLI 工作流
 
 1. 理解架构与精确定位：`{bin} graph -i`（拓扑 + `file:start-end` + 意图摘要）、`{bin} context`、`{bin} search "foo|bar"`（支持正则、`camelCase`<->`snake_case` 自动互匹及文件级 Scope 内部符号精确行区间）、`{bin} context <scope> --reverse`
@@ -265,6 +318,11 @@ fn render_prompt_zh(cfg: &MelaConfig, bin_name: &str) -> String {
         bin = bin_name,
         pfx = pfx,
         lang = cfg.intent.language,
+        scope_mode_note = scope_mode_note,
+        required_sections = required_sections,
+        max_lines = max_lines,
+        focus = focus,
+        extra = extra,
     )
 }
 

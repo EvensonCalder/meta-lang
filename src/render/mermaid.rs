@@ -1,6 +1,6 @@
 // @scope.file render.mermaid
-// @hash sha256:79398068a2f76d8b
-// @ref default core.graph sha256:88a1f4cb45a31cba
+// @hash sha256:667afb4c4ec4e6ae
+// @ref default core.graph sha256:7eac82c994a7f7c1
 // @ref default core.model sha256:2582de1523e27248
 // Exports graph topologies to Mermaid, Graphviz DOT, and Markdown architecture atlases.
 
@@ -443,7 +443,7 @@ pub fn format_markdown_atlas(graph: &GraphData) -> String {
     let _ = writeln!(out, "|---|---|---|---|---|");
     for n in internal_nodes {
         let loc = match (&n.file, n.start_line, n.end_line) {
-            (Some(f), Some(s), Some(e)) => format!("`{f}:{s}-{e}`"),
+            (Some(f), Some(s), Some(e)) => format!("`{}:{s}-{e}`", f.replace('|', "\\|")),
             _ => "-".to_string(),
         };
         let status = if n.hash_status == "valid" && n.stale_outgoing == 0 {
@@ -464,10 +464,11 @@ pub fn format_markdown_atlas(graph: &GraphData) -> String {
             summarize_intent(&n.intent, 140)
         };
         let intent_cell = escape_markdown_cell(&raw_intent);
+        let id_cell = n.id.replace('|', "\\|");
+        let kind_cell = n.kind.replace('|', "\\|");
         let _ = writeln!(
             out,
-            "| `{}` | `{}` | `{status}` | {loc} | {} |",
-            n.id, n.kind, intent_cell
+            "| `{id_cell}` | `{kind_cell}` | `{status}` | {loc} | {intent_cell} |"
         );
     }
 
@@ -587,6 +588,7 @@ fn escape_mermaid(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
+            '\\' => out.push_str("#92;"),
             '"' => out.push_str("#quot;"),
             '#' => out.push_str("#35;"),
             '<' => out.push_str("#lt;"),

@@ -968,3 +968,100 @@ pub fn run_b() {}
     let rendered = format_context(&ctx, false);
     assert!(rendered.contains("auth.verify @ auth.rs:1-6"), "{rendered}");
 }
+
+#[test]
+fn parent_cycle_wholefile_calls_index_root_anchoring_and_semver_ranges() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    // Bug 6.1: `src/target/emit.rs` must NOT be pruned by default root-anchored `target/**`!
+    fs::create_dir_all(root.join("src/target")).unwrap();
+    fs::write(
+        root.join("src/target/emit.rs"),
+        "// @scope.file core.emit\n\
+         // @hash pending\n\
+         // Emit helper governed via WholeFile scope.\n\
+         pub fn emit_event() -> usize { 42 }\n",
+    )
+    .unwrap();
+
+    // Bug V1 (mixed physical-enclosure + `@parent` cycle) + WholeFile inner-symbol `UnreferencedCall` + Bug 7.1/7.2
+    fs::write(
+        root.join("src/caller.rs"),
+        "// @scope.begin cyc.parent_a\n\
+         // @parent cyc.parent_b\n\
+         // @hash pending\n\
+         // @ref default react@18.3.1\n\
+         // @ref default pyjwt@2.9.0\n\
+         // Outer container that mistakenly sets its own physical child as `@parent`.\n\
+         pub mod outer {\n\
+             // @scope cyc.parent_b\n\
+             // @hash pending\n\
+             // Nested child invoking WholeFile inner function `emit_event()`.\n\
+             pub fn run_caller() -> usize {\n\
+                 crate::target::emit::emit_event()\n\
+             }\n\
+         }\n\
+         // @scope.end\n",
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("package.json"),
+        r#"{"dependencies": {"react": "^18.2.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\ndependencies = [\"pyjwt>=2.7.0,<3.0.0,!=2.8.0; sys_platform == 'linux'\"]\n",
+    )
+    .unwrap();
+
+    let cfg = MelaConfig::default();
+    write_all_scope_hashes(root, &cfg);
+
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert!(
+        idx.scopes.contains_key("core.emit"),
+        "nested `src/target/` must not be pruned by root `target/**`"
+    );
+
+    let rep = validate_project(&idx, &cfg, true);
+    // 1. `ParentCycle` detected!
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ParentCycle),
+        "expected ParentCycle diagnostic: {rep:?}"
+    );
+    // 2. WholeFile inner function `emit_event()` detected as UnreferencedCall pointing to `core.emit`!
+    assert!(
+        rep.diagnostics.iter().any(|d| {
+            d.code == DiagnosticCode::UnreferencedCall && d.message.contains("core.emit")
+        }),
+        "expected WholeFile inner symbol call to resolve to `core.emit`: {rep:?}"
+    );
+    // 3. `react@18.3.1` satisfies `^18.2.0` and `pyjwt@2.9.0` satisfies `>=2.7.0,<3.0.0,!=2.8.0`!
+    assert!(
+        !rep.diagnostics.iter().any(|d| matches!(
+            d.code,
+            DiagnosticCode::ExternalDepMismatch | DiagnosticCode::ExternalDepUnverified
+        )),
+        "semver range deps should validate cleanly: {rep:?}"
+    );
+    // 4. Excluded `!=2.8.0` and out-of-range `react@19.0.0` are rejected!
+    assert!(idx.external_deps.verify("pyjwt", "2.8.0").is_err());
+    assert!(idx.external_deps.verify("react", "19.0.0").is_err());
+    assert!(idx.external_deps.verify("react", "18.1.0").is_err());
+
+    // 5. Bug V5: path-filtered `ProjectIndex` scopes `scope_count` and `reference_count` to focused file
+    let focused_idx = ProjectIndex::build(
+        root,
+        &[std::path::PathBuf::from("src/target/emit.rs")],
+        &cfg,
+    )
+    .unwrap();
+    let focused_rep = validate_project(&focused_idx, &cfg, false);
+    assert_eq!(focused_rep.scope_count, 1);
+    assert_eq!(focused_rep.reference_count, 0);
+}

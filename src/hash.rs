@@ -1,9 +1,9 @@
 // @scope.file core.hash
-// @hash sha256:1debc72fe57cd100
+// @hash sha256:322bf7ce71f6c7d3
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.model sha256:2582de1523e27248
-// @ref default core.scanner sha256:139042c896377dc3
+// @ref default core.scanner sha256:5771b2461bf166f8
 // Deterministic `Normalize` + `ScopeHash` engine and bottom-up Scope `@hash` writer.
 
 use sha2::{Digest, Sha256};
@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 use crate::config::{MelaConfig, NestedBoundaryRule};
 use crate::model::Scope;
 use crate::scanner::{
-    CommentSyntax, LineSlice, byte_is_masked, scan_code_line_for_comment, split_lines_with_offsets,
+    CommentSyntax, LineSlice, covering_mask_end, scan_code_line_for_comment,
+    split_lines_with_offsets,
 };
 
 pub fn normalize_scope_content(
@@ -146,8 +147,39 @@ pub fn normalize_scope_content_with_lines(
             let trimmed_right = sub.trim_end_matches([' ', '\t']);
 
             if in_block_comment.is_none()
-                && byte_is_masked(sub_orig_start, literal_ranges, syntax.is_markdown)
+                && let Some(mask_end) =
+                    covering_mask_end(sub_orig_start, literal_ranges, syntax.is_markdown)
             {
+                let sub_end = sub_orig_start + trimmed_right.len();
+                if syntax.is_markdown || mask_end >= sub_end {
+                    out_lines.push(trimmed_right.to_string());
+                    continue;
+                }
+                let rel = mask_end - sub_orig_start;
+                if trimmed_right.is_char_boundary(rel)
+                    && let Some(hit) = scan_code_line_for_comment(
+                        &trimmed_right[rel..],
+                        mask_end,
+                        literal_ranges,
+                        syntax,
+                    )
+                {
+                    if let Some(delim) = hit.opens_block {
+                        in_block_comment = Some(delim);
+                    }
+                    let frame = CommentFrame {
+                        lead_prefix: format!("{}{}", &trimmed_right[..rel + hit.idx], hit.marker),
+                        body: hit.body,
+                        trail_suffix: hit.suffix.to_string(),
+                        space_after_prefix: true,
+                        is_inline_code: true,
+                    };
+                    match normalize_comment_frame(trimmed_right, frame, pfx) {
+                        NormalizedLine::Omit => {}
+                        NormalizedLine::Keep(s) => out_lines.push(s),
+                    }
+                    continue;
+                }
                 out_lines.push(trimmed_right.to_string());
                 continue;
             }
@@ -167,6 +199,9 @@ pub fn normalize_scope_content_with_lines(
         }
     }
 
+    if out_lines.is_empty() {
+        return String::new();
+    }
     let mut joined = out_lines.join("\n");
     joined.push('\n');
     joined
@@ -229,13 +264,25 @@ fn advance_block_comment_only(
     syntax: CommentSyntax,
     in_block_comment: &mut Option<&'static str>,
 ) {
+    let trimmed = line.trim_end_matches([' ', '\t']);
     if in_block_comment.is_none()
-        && byte_is_masked(orig_start_byte, literal_ranges, syntax.is_markdown)
+        && let Some(mask_end) =
+            covering_mask_end(orig_start_byte, literal_ranges, syntax.is_markdown)
     {
+        if syntax.is_markdown || mask_end >= orig_start_byte + trimmed.len() {
+            return;
+        }
+        let rel = mask_end - orig_start_byte;
+        if trimmed.is_char_boundary(rel)
+            && let Some(hit) =
+                scan_code_line_for_comment(&trimmed[rel..], mask_end, literal_ranges, syntax)
+        {
+            *in_block_comment = hit.opens_block;
+        }
         return;
     }
     let _ = extract_comment_frame(
-        line.trim_end_matches([' ', '\t']),
+        trimmed,
         line_no,
         orig_start_byte,
         literal_ranges,
@@ -262,6 +309,41 @@ fn extract_comment_frame<'a>(
             *in_block_comment = None;
             let before = &trimmed_start[..end_idx];
             let after = &trimmed_start[end_idx + end_delim.len()..];
+            let before_clean = if end_delim == "*/" {
+                before.strip_prefix('*').unwrap_or(before)
+            } else {
+                before
+            };
+            let has_trailing = !after.trim().is_empty();
+            if has_trailing && !syntax.is_markdown {
+                let is_directive =
+                    !tag_prefix.is_empty() && before_clean.trim().starts_with(tag_prefix);
+                if !is_directive {
+                    let code_offset = indent.len() + end_idx + end_delim.len();
+                    if let Some(hit) = scan_code_line_for_comment(
+                        &line[code_offset..],
+                        orig_start_byte + code_offset,
+                        literal_ranges,
+                        syntax,
+                    ) {
+                        if let Some(delim) = hit.opens_block {
+                            *in_block_comment = Some(delim);
+                        }
+                        return Some(CommentFrame {
+                            lead_prefix: format!(
+                                "{}{}",
+                                &line[..code_offset + hit.idx],
+                                hit.marker
+                            ),
+                            body: hit.body,
+                            trail_suffix: hit.suffix.to_string(),
+                            space_after_prefix: true,
+                            is_inline_code: true,
+                        });
+                    }
+                    return None;
+                }
+            }
             if end_delim == "*/"
                 && let Some(after_star) = before.strip_prefix('*')
             {
@@ -270,7 +352,7 @@ fn extract_comment_frame<'a>(
                     body: after_star,
                     trail_suffix: format!(" {end_delim}{after}"),
                     space_after_prefix: true,
-                    is_inline_code: false,
+                    is_inline_code: has_trailing,
                 });
             }
             return Some(CommentFrame {
@@ -278,7 +360,7 @@ fn extract_comment_frame<'a>(
                 body: before,
                 trail_suffix: format!(" {end_delim}{after}"),
                 space_after_prefix: false,
-                is_inline_code: false,
+                is_inline_code: has_trailing,
             });
         }
         if end_delim == "*/"
@@ -306,13 +388,14 @@ fn extract_comment_frame<'a>(
     {
         if let Some(end_idx) = rest.find("-->") {
             let after = &rest[end_idx + 3..];
-            if after.trim().is_empty() || syntax.is_markdown {
+            let has_trailing = !after.trim().is_empty();
+            if !has_trailing || syntax.is_markdown {
                 return Some(CommentFrame {
                     lead_prefix: format!("{indent}<!--"),
                     body: &rest[..end_idx],
                     trail_suffix: format!(" -->{after}"),
                     space_after_prefix: true,
-                    is_inline_code: false,
+                    is_inline_code: has_trailing,
                 });
             }
         } else {
@@ -452,7 +535,14 @@ fn normalize_governed_line(
     ) else {
         return NormalizedLine::Keep(trimmed_right.to_string());
     };
+    normalize_comment_frame(trimmed_right, frame, tag_prefix)
+}
 
+fn normalize_comment_frame(
+    trimmed_right: &str,
+    frame: CommentFrame<'_>,
+    tag_prefix: &str,
+) -> NormalizedLine {
     let trimmed_body = frame.body.trim();
     let Some(after_pfx) = trimmed_body.strip_prefix(tag_prefix) else {
         return NormalizedLine::Keep(trimmed_right.to_string());

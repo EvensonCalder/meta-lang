@@ -1,7 +1,7 @@
 // @scope.file adapter.zero
-// @hash sha256:9da606db0724b706
+// @hash sha256:1011ec507475c9b4
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default core.scanner sha256:139042c896377dc3
+// @ref default core.scanner sha256:5771b2461bf166f8
 // Language-agnostic `melao` fallback block resolver without Tree-sitter grammars.
 
 use std::path::Path;
@@ -22,13 +22,87 @@ pub fn analyze(_rel_path: &str, _source: &str) -> AdapterAnalysis {
     }
 }
 
-fn allows_colon_indent_block(rel_path: &str) -> bool {
-    let ext = Path::new(rel_path)
+fn path_ext_lower(rel_path: &str) -> String {
+    Path::new(rel_path)
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
+
+fn allows_colon_indent_block(rel_path: &str) -> bool {
+    let ext = path_ext_lower(rel_path);
     matches!(ext.as_str(), "" | "py" | "pyi" | "pyw" | "nim" | "gd")
+}
+
+fn is_indent_statement_ext(ext: &str) -> bool {
+    matches!(ext, "py" | "pyi" | "pyw" | "nim" | "gd")
+}
+
+fn starts_with_suite_keyword(trimmed: &str) -> bool {
+    for kw in [
+        "def",
+        "async def",
+        "class",
+        "cdef",
+        "cpdef",
+        "if",
+        "for",
+        "while",
+        "with",
+        "try",
+        "match",
+        "proc",
+        "func",
+        "method",
+        "iterator",
+        "template",
+        "macro",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(kw)
+            && (rest.starts_with([' ', '\t', '(', ':']) || (kw == "try" && rest.is_empty()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_go_complete_line(trimmed: &str) -> bool {
+    !trimmed.is_empty()
+        && !trimmed.ends_with([
+            '=', ',', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '!', ':', '.', '\\', '(',
+            '[', '{',
+        ])
+}
+
+fn is_ts_complete_decl_line(trimmed: &str, next_code_trimmed: Option<&str>) -> bool {
+    let rest = trimmed
+        .strip_prefix("export ")
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    let rest = rest
+        .strip_prefix("declare ")
+        .map(str::trim_start)
+        .unwrap_or(rest);
+    let is_value_or_type_decl = ["const ", "let ", "var ", "type "]
+        .iter()
+        .any(|kw| rest.starts_with(kw));
+    if !is_value_or_type_decl {
+        return false;
+    }
+    if trimmed.ends_with([
+        '=', ',', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '!', '?', ':', '.', '\\', '(',
+        '[', '{',
+    ]) {
+        return false;
+    }
+    if let Some(next) = next_code_trimmed
+        && next.starts_with(['{', '|', '&', '?', ':', '.', '=', '(', '['])
+    {
+        return false;
+    }
+    true
 }
 
 /// Language-agnostic fallback block finder for header-attached `@scope` when Tree-sitter is disabled
@@ -52,6 +126,16 @@ pub fn fallback_block_end_with_lines(
     lines: &[LineSlice<'_>],
     header_end_line: usize,
 ) -> Option<(usize, usize)> {
+    fallback_block_end_bounded(rel_path, source, lines, header_end_line, None)
+}
+
+pub fn fallback_block_end_bounded(
+    rel_path: &str,
+    source: &str,
+    lines: &[LineSlice<'_>],
+    header_end_line: usize,
+    next_scope_line: Option<usize>,
+) -> Option<(usize, usize)> {
     let mut first_after = None;
     for (idx, l) in lines.iter().enumerate() {
         if l.line_no > header_end_line && !l.text.trim().is_empty() {
@@ -65,17 +149,39 @@ pub fn fallback_block_end_with_lines(
         tokenize_code_from_line(source, lines, scan_from, syntax, rel_path.is_empty());
 
     let idx = (scan_from..lines.len()).find(|&k| !per_line_code[k].trim().is_empty())?;
+    if next_scope_line.is_some_and(|ns| lines[idx].line_no >= ns) {
+        return None;
+    }
+    if per_line_code[idx].trim_start().starts_with('}') {
+        return None;
+    }
     let base_indent = indent_width(lines[idx].text);
+    let ext = path_ext_lower(rel_path);
 
     // Case 1: Indentation-delimited block (single-line or multi-line Python `def (...) -> T:` / `class ...:`)
     if allows_colon_indent_block(rel_path) {
         let mut sig_paren_depth: i32 = 0;
         let mut sig_brace_depth: i32 = 0;
         let mut colon_sig_end: Option<usize> = None;
+        let mut at_stmt_start = true;
+        let mut stmt_is_decorator = false;
+        let mut stmt_is_suite_kw = false;
+        let mut saw_top_colon = false;
+
         for (offset, k) in (idx..lines.len()).take(30).enumerate() {
+            if next_scope_line.is_some_and(|ns| lines[k].line_no >= ns) {
+                break;
+            }
             let clean_trimmed = per_line_code[k].trim_end();
             if clean_trimmed.is_empty() {
                 continue;
+            }
+            let lead = clean_trimmed.trim_start();
+            if at_stmt_start {
+                stmt_is_decorator = lead.starts_with('@');
+                stmt_is_suite_kw = starts_with_suite_keyword(lead);
+                saw_top_colon = false;
+                at_stmt_start = false;
             }
             for ch in clean_trimmed.chars() {
                 match ch {
@@ -83,11 +189,27 @@ pub fn fallback_block_end_with_lines(
                     ')' | ']' => sig_paren_depth = (sig_paren_depth - 1).max(0),
                     '{' => sig_brace_depth += 1,
                     '}' => sig_brace_depth = (sig_brace_depth - 1).max(0),
+                    ':' if sig_paren_depth == 0 && sig_brace_depth == 0 => {
+                        saw_top_colon = true;
+                    }
                     _ => {}
                 }
             }
-            if sig_paren_depth == 0 && sig_brace_depth == 0 && clean_trimmed.ends_with(':') {
-                colon_sig_end = Some(idx + offset);
+            if sig_paren_depth == 0 && sig_brace_depth == 0 && !clean_trimmed.ends_with('\\') {
+                if clean_trimmed.ends_with(':') {
+                    colon_sig_end = Some(idx + offset);
+                    break;
+                }
+                if stmt_is_suite_kw && saw_top_colon {
+                    return Some((lines[k].line_no, lines[k].end_byte));
+                }
+                if stmt_is_decorator {
+                    at_stmt_start = true;
+                    continue;
+                }
+                if is_indent_statement_ext(&ext) {
+                    return Some((lines[k].line_no, lines[k].end_byte));
+                }
                 break;
             }
             if sig_paren_depth == 0 && (sig_brace_depth > 0 || clean_trimmed.ends_with(';')) {
@@ -123,13 +245,27 @@ pub fn fallback_block_end_with_lines(
         }
     }
 
-    // Case 2: Brace-delimited or semicolon-terminated declaration
+    // Case 2: Brace-delimited or semicolon/newline-terminated declaration
     let mut paren_depth: i32 = 0;
     let mut bracket_depth: i32 = 0;
     let mut top_brace_depth: i32 = 0;
     let mut saw_top_brace = false;
+    let mut last_complete_code_idx: Option<usize> = None;
+    let is_ts_js = matches!(
+        ext.as_str(),
+        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+    );
 
     for k in idx..lines.len() {
+        if !saw_top_brace && next_scope_line.is_some_and(|ns| lines[k].line_no >= ns) {
+            if paren_depth == 0
+                && bracket_depth == 0
+                && let Some(prev_k) = last_complete_code_idx
+            {
+                return Some((lines[prev_k].line_no, lines[prev_k].end_byte));
+            }
+            return None;
+        }
         let code = &per_line_code[k];
         for (byte_idx, ch) in code.char_indices() {
             match ch {
@@ -155,12 +291,28 @@ pub fn fallback_block_end_with_lines(
                 _ => {}
             }
         }
-        if !saw_top_brace
-            && paren_depth == 0
-            && bracket_depth == 0
-            && code.trim_end().ends_with(';')
-        {
-            return Some((lines[k].line_no, lines[k].end_byte));
+        if !saw_top_brace && paren_depth == 0 && bracket_depth == 0 {
+            let trimmed_code = code.trim();
+            if !trimmed_code.is_empty() {
+                last_complete_code_idx = Some(k);
+            }
+            if trimmed_code.ends_with(';') {
+                return Some((lines[k].line_no, lines[k].end_byte));
+            }
+            if ext == "go" && is_go_complete_line(trimmed_code) {
+                return Some((lines[k].line_no, lines[k].end_byte));
+            }
+            if is_ts_js {
+                let next_code = ((k + 1)..lines.len())
+                    .find(|&nk| {
+                        next_scope_line.is_none_or(|ns| lines[nk].line_no < ns)
+                            && !per_line_code[nk].trim().is_empty()
+                    })
+                    .map(|nk| per_line_code[nk].trim());
+                if is_ts_complete_decl_line(trimmed_code, next_code) {
+                    return Some((lines[k].line_no, lines[k].end_byte));
+                }
+            }
         }
         if !saw_top_brace && lines[k].line_no > lines[idx].line_no + 40 {
             break;

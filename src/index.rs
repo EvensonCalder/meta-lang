@@ -1,13 +1,13 @@
 // @scope.file core.index
-// @hash sha256:680793a673896c28
+// @hash sha256:bb244195b683fea6
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.model sha256:2582de1523e27248
-// @ref default core.scanner sha256:139042c896377dc3
-// @ref default core.hash sha256:1debc72fe57cd100
-// @ref default core.external sha256:2facbccc57d510b9
-// @ref default adapter.dispatch sha256:ca0f9ae1646f507a
+// @ref default core.scanner sha256:5771b2461bf166f8
+// @ref default core.hash sha256:322bf7ce71f6c7d3
+// @ref default core.external sha256:e557388d852dd6c1
+// @ref default adapter.dispatch sha256:8977c8a8d2d0397f
 // Pruned filesystem walker, Scope/Reference graph builder, and `.mela/cache.json` serializer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -676,9 +676,6 @@ fn build_dir_prune_glob_set(patterns: &[String]) -> Result<GlobSet> {
             && !prefix.is_empty()
         {
             builder.add(Glob::new(prefix)?);
-            if !prefix.starts_with("**/") && !prefix.contains('/') {
-                builder.add(Glob::new(&format!("**/{prefix}"))?);
-            }
         }
     }
     Ok(builder.build()?)
@@ -712,6 +709,22 @@ fn static_include_roots(root: &Path, include_patterns: &[String]) -> Option<Vec<
     Some(roots)
 }
 
+fn build_root_ignore_matcher(root: &Path) -> Option<ignore::gitignore::Gitignore> {
+    let gitignore = root.join(".gitignore");
+    let melaignore = root.join(".melaignore");
+    if !gitignore.is_file() && !melaignore.is_file() {
+        return None;
+    }
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+    if gitignore.is_file() {
+        let _ = builder.add(gitignore);
+    }
+    if melaignore.is_file() {
+        let _ = builder.add(melaignore);
+    }
+    builder.build().ok()
+}
+
 fn collect_files(
     root: &Path,
     filter_paths: &[PathBuf],
@@ -735,11 +748,16 @@ fn collect_files(
             .collect()
     };
 
+    let root_ignore = build_root_ignore_matcher(root);
     let mut out = Vec::new();
     for target in targets {
         if target.is_file() {
             let rel = to_rel_slash_path(root, &target);
-            if !exclude.is_match(&rel) && include.is_none_or(|inc| inc.is_match(&rel)) {
+            let ignored = root_ignore.as_ref().is_some_and(|gi| {
+                gi.matched_path_or_any_parents(root.join(&rel), false)
+                    .is_ignore()
+            });
+            if !ignored && !exclude.is_match(&rel) && include.is_none_or(|inc| inc.is_match(&rel)) {
                 out.push(target);
             }
             continue;
@@ -750,18 +768,19 @@ fn collect_files(
         let root_buf = root.to_path_buf();
         let dir_pruner = exclude_dirs.clone();
         let mut wb = WalkBuilder::new(&target);
-        wb.hidden(false)
+        wb.current_dir(root)
+            .hidden(false)
             .parents(false)
             .git_ignore(true)
             .git_exclude(true)
             .add_custom_ignore_filename(".melaignore");
-        let root_melaignore = root.join(".melaignore");
-        if root_melaignore.is_file() {
-            let _ = wb.add_ignore(root_melaignore);
-        }
         let root_gitignore = root.join(".gitignore");
         if root_gitignore.is_file() {
             let _ = wb.add_ignore(root_gitignore);
+        }
+        let root_melaignore = root.join(".melaignore");
+        if root_melaignore.is_file() {
+            let _ = wb.add_ignore(root_melaignore);
         }
         wb.filter_entry(move |entry| {
             let p = entry.path();

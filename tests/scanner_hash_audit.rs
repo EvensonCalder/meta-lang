@@ -836,3 +836,160 @@ fn rust_lifetime_struct_backtick_char_raw_c_string_and_empty_block_comment() {
     assert_eq!(hash_of(root, &MelaConfig::default(), "rs.lex"), h1);
     assert_eq!(hash_of(root, &zero_cfg(), "rs.lex"), h1);
 }
+
+#[test]
+fn multiline_literal_midline_close_block_comment_close_and_empty_normalize_edges() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    // 1. Bug 1.1 + 2.1: multiline template closing mid-line with inline `@ref`
+    let ts_src = |ref_hash: &str| {
+        format!(
+            "// @scope ui.render\n// Render HTML.\nexport function render(html: string): string {{ return html; }}\n\n\
+             // @scope ui.page\n// Render greeting page.\nexport function page(): string {{\n  return render(`\n    <h1>Hello</h1>\n  `); // @ref default ui.render {ref_hash}\n}}\n"
+        )
+    };
+    write(root, "page.ts", ts_src("sha256:1111111111111111"));
+
+    // 2. Bug 2.2 + 2.3: code + inline `@ref` after closing multiline `*/`, and Markdown prose after `<!-- @hash -->`
+    let rs_src = |ref_hash: &str| {
+        format!(
+            "// @scope auth.verify\n// Verify.\npub fn verify() -> bool {{ true }}\n\n\
+             // @scope caller.run\n// Run caller.\npub fn run() -> bool {{\n    /* multi-line\n       note */ verify() // @ref default auth.verify {ref_hash}\n}}\n"
+        )
+    };
+    write(root, "run.rs", rs_src("sha256:1111111111111111"));
+
+    write(
+        root,
+        "spec_a.md",
+        "<!-- @scope.begin spec.inline_hash -->\n<!-- @hash sha256:0000000000000000 --> Endpoints MUST reject expired tokens.\n<!-- @scope.end -->\n",
+    );
+
+    let cfg = MelaConfig::default();
+    let idx1 = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert_eq!(
+        idx1.references
+            .iter()
+            .filter(|r| r.target == "ui.render")
+            .count(),
+        1,
+        "inline @ref after multiline template literal close must be scanned"
+    );
+    assert_eq!(
+        idx1.references
+            .iter()
+            .filter(|r| r.target == "auth.verify")
+            .count(),
+        1,
+        "inline @ref after closing multiline block comment must be scanned"
+    );
+    let page_h1 = idx1.scopes["ui.page"].computed_hash.clone();
+    let run_h1 = idx1.scopes["caller.run"].computed_hash.clone();
+    let spec_h1 = idx1.scopes["spec.inline_hash"].computed_hash.clone();
+
+    // Updating `@ref` hashes on those lines MUST NOT mutate `ScopeHash`
+    write(root, "page.ts", ts_src("sha256:2222222222222222"));
+    write(root, "run.rs", rs_src("sha256:2222222222222222"));
+    write(
+        root,
+        "spec_a.md",
+        "<!-- @scope.begin spec.inline_hash -->\n<!-- @hash sha256:0000000000000000 --> Endpoints MAY accept expired tokens.\n<!-- @scope.end -->\n",
+    );
+    assert_eq!(hash_of(root, &cfg, "ui.page"), page_h1);
+    assert_eq!(hash_of(root, &zero_cfg(), "ui.page"), page_h1);
+    assert_eq!(hash_of(root, &cfg, "caller.run"), run_h1);
+    assert_ne!(
+        hash_of(root, &cfg, "spec.inline_hash"),
+        spec_h1,
+        "prose after `<!-- @hash ... -->` on same line must affect ScopeHash"
+    );
+
+    // 3. Bug D1: when every line in a span is omitted (e.g. only `@hash`), `Normalize` returns `""` (not `"\n"`)
+    let hash_only_src = "// @scope.file empty.mod\n// @hash sha256:0000000000000000\n";
+    let mut synthetic_scope = meta_lang::scanner::scan_file("empty.rs", hash_only_src)
+        .scopes
+        .pop()
+        .unwrap();
+    synthetic_scope.span.start_line = 2;
+    synthetic_scope.span.end_line = 2;
+    assert_eq!(
+        meta_lang::hash::normalize_scope_content(hash_only_src, &synthetic_scope, &[], &cfg),
+        ""
+    );
+
+    // 4. Bug 1.2: consecutive `@ref.begin` without `@ref.end` emits `RefUnclosed`
+    let scan = meta_lang::scanner::scan_file(
+        "unclosed.py",
+        "# @scope app.run\n# Run.\ndef run():\n    # @ref.begin a.one sha256:1111111111111111\n    first()\n    # @ref.begin a.two sha256:2222222222222222\n    second()\n    # @ref.end\n",
+    );
+    assert!(
+        scan.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::RefUnclosed),
+        "expected RefUnclosed on overwritten @ref.begin: {:?}",
+        scan.diagnostics
+    );
+}
+
+#[test]
+fn go_grouped_types_and_zero_single_line_python_go_ts_parity() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    // Bug 4.1 + Bug 3.1 + Bug 5.1: Go grouped `type (...)`, `type Alias = ...`, and `const` above `@scope`
+    write(
+        root,
+        "types.go",
+        "package auth\n\n\
+         // @scope auth.DefaultTimeout\n\
+         // Default timeout seconds.\n\
+         const DefaultTimeout = 30\n\n\
+         type (\n\
+             // @scope auth.Token\n\
+             // Signed token.\n\
+             Token string\n\n\
+             // @scope auth.UserID\n\
+             // Canonical user identifier.\n\
+             UserID = string\n\n\
+             // @scope auth.Claims\n\
+             // JWT claims.\n\
+             Claims struct {\n\
+                 Sub string\n\
+             }\n\
+         )\n",
+    );
+
+    // Bug 5.1: Python single-line `class ...: pass`, `def ...: return ...`, and top-level constant
+    write(
+        root,
+        "defs.py",
+        "# @scope py.MAX_RETRIES\n# Retry cap.\nMAX_RETRIES = 3\n\n\
+         # @scope py.AuthError\n# Base error.\nclass AuthError(Exception): pass\n\n\
+         # @scope py.ident\n# Identity.\ndef ident(x: int) -> int: return x\n",
+    );
+
+    let auto = ProjectIndex::build(root, &[], &MelaConfig::default()).unwrap();
+    let zero = ProjectIndex::build(root, &[], &zero_cfg()).unwrap();
+
+    assert_eq!(auto.scopes["auth.DefaultTimeout"].span.end_line, 5);
+    assert_eq!(zero.scopes["auth.DefaultTimeout"].span.end_line, 5);
+    assert_eq!(auto.scopes["auth.Token"].span.end_line, 10);
+    assert_eq!(
+        auto.scopes["auth.UserID"].symbol_name.as_deref(),
+        Some("UserID")
+    );
+    assert_eq!(auto.scopes["auth.UserID"].span.end_line, 14);
+    assert_eq!(auto.scopes["auth.Claims"].span.end_line, 20);
+
+    for id in ["py.MAX_RETRIES", "py.AuthError", "py.ident"] {
+        assert_eq!(
+            auto.scopes[id].span.end_line, zero.scopes[id].span.end_line,
+            "Python single-line span parity failed for `{id}`"
+        );
+        assert_eq!(
+            auto.scopes[id].computed_hash, zero.scopes[id].computed_hash,
+            "Python single-line hash parity failed for `{id}`"
+        );
+    }
+}

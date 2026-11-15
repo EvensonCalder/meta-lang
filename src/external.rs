@@ -1,5 +1,5 @@
 // @scope.file core.external
-// @hash sha256:2facbccc57d510b9
+// @hash sha256:e557388d852dd6c1
 // @implements spec.architecture sha256:3a03da38dcefa943
 // Parses Cargo, Python, Node, and Go manifests/lockfiles to verify `@ref pkg@ver`.
 
@@ -75,13 +75,13 @@ impl ExternalDepsIndex {
 
     pub fn add(&mut self, name: &str, version: &str, source: &str) {
         let key = normalize_pkg_key(name);
-        let clean_ver = clean_version_spec(version);
-        if key.is_empty() || !clean_ver.starts_with(|c: char| c.is_ascii_digit()) {
+        let spec = normalize_manifest_spec(version);
+        if key.is_empty() || spec.is_empty() {
             return;
         }
         let entry = self.packages.entry(key).or_default();
-        if !entry.iter().any(|(v, _)| v == &clean_ver) {
-            entry.push((clean_ver, source.to_string()));
+        if !entry.iter().any(|(v, _)| v == &spec) {
+            entry.push((spec, source.to_string()));
         }
     }
 
@@ -99,7 +99,7 @@ impl ExternalDepsIndex {
         let decl = clean_version_spec(declared_ver);
         for (actual, _src) in entries {
             if versions_compatible(&decl, actual) {
-                return Ok(Some(actual.clone()));
+                return Ok(Some(clean_display_spec(actual)));
             }
         }
         let found_list = entries
@@ -126,20 +126,262 @@ fn clean_version_spec(v: &str) -> String {
         .to_string()
 }
 
-fn versions_compatible(declared: &str, actual: &str) -> bool {
-    if declared == actual {
+fn normalize_manifest_spec(v: &str) -> String {
+    let trimmed = v.trim();
+    if !trimmed.chars().any(|c| c.is_ascii_digit()) {
+        return String::new();
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("===")
+        .or_else(|| trimmed.strip_prefix("=="))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('=')
+                .filter(|r| !r.starts_with(['=', '>', '<']))
+        })
+    {
+        let bare = clean_version_spec(rest);
+        if bare.starts_with(|c: char| c.is_ascii_digit()) {
+            return bare;
+        }
+        return String::new();
+    }
+    if let Some(rest) = trimmed.strip_prefix(['v', 'V'])
+        && rest.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return rest.to_string();
+    }
+    if trimmed.starts_with(['^', '~', '>', '<', '!'])
+        || trimmed.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return trimmed.to_string();
+    }
+    String::new()
+}
+
+fn clean_display_spec(spec: &str) -> String {
+    let first = spec.split("||").next().unwrap_or(spec);
+    let first = first.split(',').next().unwrap_or(first).trim();
+    let cleaned = clean_version_spec(first);
+    if cleaned.is_empty() {
+        spec.to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn exact_or_prefix_match(declared: &str, bound: &str) -> bool {
+    if declared == bound {
         return true;
     }
+    if let Some(stem) = bound.strip_suffix(".*") {
+        return declared == stem
+            || declared
+                .strip_prefix(stem)
+                .is_some_and(|r| r.starts_with('.'));
+    }
     // Allow prefix major or major.minor match: e.g. `1.0` matches `1.0.229`, `1` matches `1.4.2`
-    if let Some(rest) = actual.strip_prefix(declared)
+    if let Some(rest) = bound.strip_prefix(declared)
         && (rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('+'))
     {
         return true;
     }
-    if let Some(rest) = declared.strip_prefix(actual)
+    if let Some(rest) = declared.strip_prefix(bound)
         && rest.starts_with('.')
     {
         return true;
+    }
+    false
+}
+
+fn parse_semver_parts(v: &str) -> Option<(u64, Option<u64>, Option<u64>)> {
+    let core = v
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("");
+    let mut it = core.split('.');
+    let maj = it.next()?.parse::<u64>().ok()?;
+    let min = match it.next() {
+        None | Some("*") | Some("x") | Some("X") => None,
+        Some(s) => Some(s.parse::<u64>().ok()?),
+    };
+    let pat = match it.next() {
+        None | Some("*") | Some("x") | Some("X") => None,
+        Some(s) => Some(s.parse::<u64>().ok()?),
+    };
+    Some((maj, min, pat))
+}
+
+fn semver_tuple(v: &str) -> Option<(u64, u64, u64)> {
+    let (maj, min, pat) = parse_semver_parts(v)?;
+    Some((maj, min.unwrap_or(0), pat.unwrap_or(0)))
+}
+
+fn split_and_clauses(branch: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for part in branch.split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        // Split space-separated npm range intersections like `>=18.0.0 <19.0.0`
+        let mut sub_start = 0usize;
+        let bytes = p.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_whitespace() {
+                let mut j = i;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && matches!(bytes[j], b'>' | b'<' | b'=' | b'~' | b'^' | b'!') {
+                    let seg = p[sub_start..i].trim();
+                    if !seg.is_empty() {
+                        out.push(seg);
+                    }
+                    sub_start = j;
+                    i = j;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        let tail = p[sub_start..].trim();
+        if !tail.is_empty() {
+            out.push(tail);
+        }
+    }
+    out
+}
+
+fn clause_matches(declared: &str, clause: &str) -> bool {
+    let c = clause.trim();
+    if c.is_empty() || c == "*" {
+        return true;
+    }
+    if let Some(rest) = c.strip_prefix("!=") {
+        let b = clean_version_spec(rest);
+        return declared != b
+            && !declared
+                .strip_prefix(&b)
+                .is_some_and(|r| r.starts_with('.'));
+    }
+    if let Some(rest) = c.strip_prefix("~=") {
+        let b = clean_version_spec(rest);
+        if exact_or_prefix_match(declared, &b) {
+            return true;
+        }
+        if let (Some((dmaj, dmin, dpat)), Some((bmaj, bmin, bpat))) =
+            (semver_tuple(declared), parse_semver_parts(&b))
+        {
+            let lower = (bmaj, bmin.unwrap_or(0), bpat.unwrap_or(0));
+            if (dmaj, dmin, dpat) < lower {
+                return false;
+            }
+            return if bpat.is_some() {
+                dmaj == bmaj && Some(dmin) == bmin
+            } else {
+                dmaj == bmaj
+            };
+        }
+        return false;
+    }
+    if let Some(rest) = c.strip_prefix(">=") {
+        let b = clean_version_spec(rest);
+        if exact_or_prefix_match(declared, &b) {
+            return true;
+        }
+        if let (Some(dt), Some(bt)) = (semver_tuple(declared), semver_tuple(&b)) {
+            return dt >= bt;
+        }
+        return false;
+    }
+    if let Some(rest) = c.strip_prefix("<=") {
+        let b = clean_version_spec(rest);
+        if exact_or_prefix_match(declared, &b) {
+            return true;
+        }
+        if let (Some(dt), Some(bt)) = (semver_tuple(declared), semver_tuple(&b)) {
+            return dt <= bt;
+        }
+        return false;
+    }
+    if let Some(rest) = c.strip_prefix('>') {
+        let b = clean_version_spec(rest);
+        if let (Some(dt), Some(bt)) = (semver_tuple(declared), semver_tuple(&b)) {
+            return dt > bt;
+        }
+        return false;
+    }
+    if let Some(rest) = c.strip_prefix('<') {
+        let b = clean_version_spec(rest);
+        if let (Some(dt), Some(bt)) = (semver_tuple(declared), semver_tuple(&b)) {
+            return dt < bt;
+        }
+        return false;
+    }
+    if let Some(rest) = c.strip_prefix('^') {
+        let b = clean_version_spec(rest);
+        if exact_or_prefix_match(declared, &b) {
+            return true;
+        }
+        if let (Some((dmaj, dmin, dpat)), Some((bmaj, bmin, bpat))) =
+            (semver_tuple(declared), parse_semver_parts(&b))
+        {
+            let lower = (bmaj, bmin.unwrap_or(0), bpat.unwrap_or(0));
+            if (dmaj, dmin, dpat) < lower {
+                return false;
+            }
+            if bmaj > 0 {
+                return dmaj == bmaj;
+            }
+            if let Some(min) = bmin {
+                if min > 0 {
+                    return dmaj == 0 && dmin == min;
+                }
+                if let Some(pat) = bpat {
+                    return dmaj == 0 && dmin == 0 && dpat == pat;
+                }
+            }
+            return dmaj == 0;
+        }
+        return false;
+    }
+    if let Some(rest) = c.strip_prefix('~') {
+        let b = clean_version_spec(rest);
+        if exact_or_prefix_match(declared, &b) {
+            return true;
+        }
+        if let (Some((dmaj, dmin, dpat)), Some((bmaj, bmin, bpat))) =
+            (semver_tuple(declared), parse_semver_parts(&b))
+        {
+            let lower = (bmaj, bmin.unwrap_or(0), bpat.unwrap_or(0));
+            if (dmaj, dmin, dpat) < lower {
+                return false;
+            }
+            return if let Some(min) = bmin {
+                dmaj == bmaj && dmin == min
+            } else {
+                dmaj == bmaj
+            };
+        }
+        return false;
+    }
+    let b = clean_version_spec(c);
+    exact_or_prefix_match(declared, &b)
+}
+
+fn versions_compatible(declared: &str, actual: &str) -> bool {
+    if declared == actual {
+        return true;
+    }
+    for branch in actual.split("||") {
+        let clauses = split_and_clauses(branch);
+        if !clauses.is_empty() && clauses.iter().all(|c| clause_matches(declared, c)) {
+            return true;
+        }
     }
     false
 }
@@ -202,27 +444,43 @@ fn parse_package_json(text: &str, idx: &mut ExternalDepsIndex) {
     }
 }
 
+fn parse_pep508_dep(raw: &str, source: &str, idx: &mut ExternalDepsIndex) {
+    let without_marker = raw.split(';').next().unwrap_or("").trim();
+    let without_opts = without_marker
+        .split(" --")
+        .next()
+        .unwrap_or(without_marker)
+        .trim();
+    if without_opts.is_empty()
+        || without_opts.starts_with('-')
+        || without_opts.contains("://")
+        || without_opts.starts_with("git+")
+    {
+        return;
+    }
+    let without_url = without_opts
+        .split(" @ ")
+        .next()
+        .unwrap_or(without_opts)
+        .trim();
+    let Some(op_pos) = without_url.find(['=', '~', '>', '<', '!']) else {
+        return;
+    };
+    let pkg_raw = &without_url[..op_pos];
+    let spec_raw = without_url[op_pos..].trim();
+    let pkg_clean = pkg_raw.split('[').next().unwrap_or(pkg_raw).trim();
+    if !pkg_clean.is_empty() && !spec_raw.is_empty() {
+        idx.add(pkg_clean, spec_raw, source);
+    }
+}
+
 fn parse_requirements_txt(text: &str, idx: &mut ExternalDepsIndex) {
     for raw_line in text.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
         if line.is_empty() || line.starts_with('-') {
             continue;
         }
-        for sep in ["==", ">=", "~=", "<=", "!=", "="] {
-            if let Some((pkg, ver)) = line.split_once(sep) {
-                let pkg_clean = pkg.split('[').next().unwrap_or(pkg).trim();
-                let ver_clean = ver
-                    .split([',', ';'])
-                    .next()
-                    .unwrap_or(ver)
-                    .split(" --")
-                    .next()
-                    .unwrap_or(ver)
-                    .trim();
-                idx.add(pkg_clean, ver_clean, "requirements.txt");
-                break;
-            }
-        }
+        parse_pep508_dep(line, "requirements.txt", idx);
     }
 }
 
@@ -237,14 +495,7 @@ fn parse_pyproject_toml(text: &str, idx: &mut ExternalDepsIndex) {
     {
         for dep in deps {
             if let Some(s) = dep.as_str() {
-                for sep in ["==", ">=", "~=", "<=", "!="] {
-                    if let Some((pkg, ver)) = s.split_once(sep) {
-                        let pkg_clean = pkg.split('[').next().unwrap_or(pkg).trim();
-                        let ver_clean = ver.split([',', ';']).next().unwrap_or(ver).trim();
-                        idx.add(pkg_clean, ver_clean, "pyproject.toml");
-                        break;
-                    }
-                }
+                parse_pep508_dep(s, "pyproject.toml", idx);
             }
         }
     }

@@ -1,8 +1,9 @@
 // @scope.file adapter.treesitter
-// @hash sha256:b85d11d38d291226
+// @hash sha256:acc1373f7929dfbf
 // @implements spec.architecture sha256:3a03da38dcefa943
+// @ref default adapter.zero sha256:1011ec507475c9b4
 // @ref default core.model sha256:2582de1523e27248
-// @ref default core.scanner sha256:139042c896377dc3
+// @ref default core.scanner sha256:5771b2461bf166f8
 // Tree-sitter AST adapter (`rust`/`py`/`go`/`ts`/`js`) for spans, calls, and literal masks.
 
 use std::cell::RefCell;
@@ -518,30 +519,37 @@ fn extract_go_node(
         "type_declaration" => {
             let mut c = node.walk();
             for ch in node.children(&mut c) {
-                if ch.kind() == "type_spec"
-                    && let Some(name_node) = ch.child_by_field_name("name")
-                {
-                    let name = node_text(name_node, src).to_string();
-                    let is_pub = name
-                        .chars()
-                        .next()
-                        .map(|ch| ch.is_ascii_uppercase())
-                        .unwrap_or(false);
-                    let start_line = node.start_position().row + 1;
-                    let end_line = node_end_line_1based(node);
-                    out.symbols.push(AstSymbol {
-                        name,
-                        kind: "type".to_string(),
-                        is_public: is_pub,
-                        file: rel_path.to_string(),
-                        attr_start_line: start_line,
-                        start_line,
-                        end_line,
-                        start_byte: node.start_byte(),
-                        end_byte: line_end_byte(lines, end_line, node.end_byte()),
-                        receiver: None,
-                        owner: None,
+                if matches!(ch.kind(), "type_spec" | "type_alias") {
+                    let name_node = ch.child_by_field_name("name").or_else(|| {
+                        let mut c2 = ch.walk();
+                        ch.children(&mut c2).find(|n| n.kind() == "type_identifier")
                     });
+                    if let Some(name_node) = name_node {
+                        let name = node_text(name_node, src).to_string();
+                        let is_pub = name
+                            .chars()
+                            .next()
+                            .map(|ch| ch.is_ascii_uppercase())
+                            .unwrap_or(false);
+                        let is_grouped = ch.start_position().row > node.start_position().row
+                            || node_end_line_1based(ch) < node_end_line_1based(node);
+                        let span_node = if is_grouped { ch } else { node };
+                        let start_line = span_node.start_position().row + 1;
+                        let end_line = node_end_line_1based(span_node);
+                        out.symbols.push(AstSymbol {
+                            name,
+                            kind: "type".to_string(),
+                            is_public: is_pub,
+                            file: rel_path.to_string(),
+                            attr_start_line: start_line,
+                            start_line,
+                            end_line,
+                            start_byte: span_node.start_byte(),
+                            end_byte: line_end_byte(lines, end_line, span_node.end_byte()),
+                            receiver: None,
+                            owner: None,
+                        });
+                    }
                 }
             }
         }
