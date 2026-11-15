@@ -877,6 +877,58 @@ struct SearchHit {
     rank_score: usize,
 }
 
+struct UntrackedSearchHit {
+    name: String,
+    kind: String,
+    location: String,
+    matched_lines: Vec<String>,
+    rank_score: usize,
+}
+
+enum QueryGroup {
+    Regex { re: regex::Regex, alts: Vec<String> },
+    LiteralAlts(Vec<String>),
+}
+
+impl QueryGroup {
+    fn compile(raw_term: &str) -> Option<Self> {
+        let trimmed = raw_term.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let alts: Vec<String> = trimmed
+            .split('|')
+            .map(|part| part.trim().to_ascii_lowercase())
+            .filter(|part| !part.is_empty())
+            .collect();
+        match regex::RegexBuilder::new(trimmed)
+            .case_insensitive(true)
+            .multi_line(true)
+            .build()
+        {
+            Ok(re) => Some(Self::Regex { re, alts }),
+            Err(_) if !alts.is_empty() => Some(Self::LiteralAlts(alts)),
+            Err(_) => None,
+        }
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Regex { re, .. } => re.is_match(text),
+            Self::LiteralAlts(alts) => {
+                let low = text.to_ascii_lowercase();
+                alts.iter().any(|alt| low.contains(alt))
+            }
+        }
+    }
+
+    fn alts(&self) -> &[String] {
+        match self {
+            Self::Regex { alts, .. } | Self::LiteralAlts(alts) => alts,
+        }
+    }
+}
+
 fn cmd_search(
     root: &Path,
     cfg: &MelaConfig,
@@ -887,16 +939,9 @@ fn cmd_search(
 ) -> Result<()> {
     let index = ProjectIndex::build(root, &[], cfg)?;
 
-    // Each positional term may contain `|` OR-alternatives: `"foo|bar"`.
-    let groups: Vec<Vec<String>> = terms
+    let groups: Vec<QueryGroup> = terms
         .iter()
-        .map(|t| {
-            t.split('|')
-                .map(|part| part.trim().to_ascii_lowercase())
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-        })
-        .filter(|g| !g.is_empty())
+        .filter_map(|t| QueryGroup::compile(t))
         .collect();
 
     let mut file_lines_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -919,11 +964,11 @@ fn cmd_search(
             .join(" ");
         let meta_hay = format!(
             "{} {} {} {} {}",
-            s.id.to_ascii_lowercase(),
-            s.span.file.to_ascii_lowercase(),
-            s.symbol_name.as_deref().unwrap_or("").to_ascii_lowercase(),
-            s.intent.to_ascii_lowercase(),
-            refs_text.to_ascii_lowercase()
+            s.id,
+            s.span.file,
+            s.symbol_name.as_deref().unwrap_or(""),
+            s.intent,
+            refs_text
         );
 
         let lines = file_lines_cache
@@ -939,7 +984,7 @@ fn cmd_search(
             .unwrap_or(&[]);
         let my_len = s.span.end_line.saturating_sub(s.span.start_line);
 
-        let mut own_body_lower = String::new();
+        let mut own_body_raw = String::new();
         let mut own_body_lines: Vec<(usize, &str)> = Vec::new();
         if !lines.is_empty() && s.span.start_line >= 1 {
             let end_idx = s.span.end_line.min(lines.len());
@@ -957,18 +1002,15 @@ fn cmd_search(
                         && other.span.end_line.saturating_sub(other.span.start_line) < my_len
                 });
                 if !claimed_by_inner {
-                    own_body_lower.push_str(&raw_line.to_ascii_lowercase());
-                    own_body_lower.push('\n');
+                    own_body_raw.push_str(raw_line);
+                    own_body_raw.push('\n');
                     own_body_lines.push((ln, raw_line.as_str()));
                 }
             }
         }
 
-        let combined_hay = format!("{meta_hay}\n{own_body_lower}");
-        let group_matches: Vec<bool> = groups
-            .iter()
-            .map(|alts| alts.iter().any(|alt| combined_hay.contains(alt)))
-            .collect();
+        let combined_hay = format!("{meta_hay}\n{own_body_raw}");
+        let group_matches: Vec<bool> = groups.iter().map(|g| g.is_match(&combined_hay)).collect();
         let matched = if groups.is_empty() {
             false
         } else if match_any {
@@ -980,24 +1022,27 @@ fn cmd_search(
             continue;
         }
 
-        // Compute rank score & collect up to 3 matching body lines for non-trivial needles
         let all_alts: Vec<&str> = groups
             .iter()
-            .flat_map(|g| g.iter().map(String::as_str))
+            .flat_map(|g| g.alts().iter().map(String::as_str))
             .collect();
+        let meta_low = meta_hay.to_ascii_lowercase();
+        let combined_low = combined_hay.to_ascii_lowercase();
+        let meta_group_hits = groups.iter().filter(|g| g.is_match(&meta_hay)).count();
         let meta_alt_hits = all_alts
             .iter()
-            .filter(|alt| meta_hay.contains(**alt))
+            .filter(|alt| meta_low.contains(**alt))
             .count();
         let total_alt_hits = all_alts
             .iter()
-            .filter(|alt| combined_hay.contains(**alt))
+            .filter(|alt| combined_low.contains(**alt))
             .count();
         let id_exact_bonus = usize::from(all_alts.iter().any(|alt| {
             let id_l = s.id.to_ascii_lowercase();
             id_l == *alt || id_l.ends_with(&format!(".{alt}"))
         })) * 20;
-        let rank_score = id_exact_bonus + meta_alt_hits * 5 + total_alt_hits;
+        let rank_score =
+            id_exact_bonus + (meta_group_hits + meta_alt_hits) * 5 + total_alt_hits + 1;
 
         let mut matched_lines = Vec::new();
         for (ln, raw) in &own_body_lines {
@@ -1010,8 +1055,7 @@ fn cmd_search(
             {
                 continue;
             }
-            let low = trimmed.to_ascii_lowercase();
-            if all_alts.iter().any(|alt| low.contains(*alt)) {
+            if groups.iter().any(|g| g.is_match(raw)) {
                 matched_lines.push(format!("L{ln}: {trimmed}"));
                 if matched_lines.len() >= 3 {
                     break;
@@ -1056,12 +1100,99 @@ fn cmd_search(
             .then_with(|| a.id.cmp(&b.id))
     });
 
+    // Also search untracked AST symbols (symbols not covered by any Scope) so brownfield
+    // codebases surface helper functions/classes without requiring a fallback `rg`.
+    let mut untracked_hits = Vec::new();
+    for sym in &index.symbols {
+        let covered_by_scope = scopes_by_file
+            .get(&sym.file)
+            .map(|v| {
+                v.iter()
+                    .any(|s| s.span.start_line <= sym.start_line && sym.end_line <= s.span.end_line)
+            })
+            .unwrap_or(false);
+        if covered_by_scope {
+            continue;
+        }
+
+        let lines = file_lines_cache.entry(sym.file.clone()).or_insert_with(|| {
+            fs::read_to_string(root.join(&sym.file))
+                .map(|src| src.lines().map(str::to_string).collect())
+                .unwrap_or_default()
+        });
+        if lines.is_empty() || sym.start_line == 0 || sym.start_line > lines.len() {
+            continue;
+        }
+
+        let is_container = matches!(
+            sym.kind.as_str(),
+            "class" | "struct" | "impl" | "trait" | "interface" | "enum" | "mod"
+        );
+        let end_idx = if is_container {
+            sym.start_line.min(lines.len())
+        } else {
+            sym.end_line.min(lines.len())
+        };
+
+        let mut sym_raw = format!("{} {} {}\n", sym.name, sym.kind, sym.file);
+        let mut sym_lines: Vec<(usize, &str)> = Vec::new();
+        for (idx0, raw_line) in lines
+            .iter()
+            .enumerate()
+            .take(end_idx)
+            .skip(sym.start_line - 1)
+        {
+            sym_raw.push_str(raw_line);
+            sym_raw.push('\n');
+            sym_lines.push((idx0 + 1, raw_line.as_str()));
+        }
+
+        let group_matches: Vec<bool> = groups.iter().map(|g| g.is_match(&sym_raw)).collect();
+        let matched = if groups.is_empty() {
+            false
+        } else if match_any {
+            group_matches.iter().any(|&m| m)
+        } else {
+            group_matches.iter().all(|&m| m)
+        };
+        if !matched {
+            continue;
+        }
+
+        let mut matched_lines = Vec::new();
+        for (ln, raw) in &sym_lines {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+                continue;
+            }
+            if groups.iter().any(|g| g.is_match(raw)) {
+                matched_lines.push(format!("L{ln}: {trimmed}"));
+                if matched_lines.len() >= 2 {
+                    break;
+                }
+            }
+        }
+        let name_bonus = usize::from(groups.iter().any(|g| g.is_match(&sym.name))) * 10;
+        untracked_hits.push(UntrackedSearchHit {
+            name: sym.name.clone(),
+            kind: sym.kind.clone(),
+            location: format!("{}:{}-{}", sym.file, sym.start_line, sym.end_line),
+            matched_lines,
+            rank_score: name_bonus + group_matches.iter().filter(|&&m| m).count(),
+        });
+    }
+    untracked_hits.sort_by(|a, b| {
+        b.rank_score
+            .cmp(&a.rank_score)
+            .then_with(|| a.location.cmp(&b.location))
+    });
+
     match format {
         BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&hits)?),
         BasicFormat::Text => {
-            if hits.is_empty() {
+            if hits.is_empty() && untracked_hits.is_empty() {
                 println!(
-                    "No Scopes matched query `{}` (root: {}).",
+                    "No Scopes or AST symbols matched query `{}` (root: {}).",
                     terms.join(" "),
                     root.display()
                 );
@@ -1072,7 +1203,7 @@ fn cmd_search(
                     p.bold(&terms.join(" ")),
                     p.dim(&root.display().to_string())
                 );
-                for h in &hits {
+                for (idx, h) in hits.iter().enumerate() {
                     println!(
                         "\n{} ({}) @ {} | {}",
                         p.cyan(&h.id),
@@ -1080,17 +1211,58 @@ fn cmd_search(
                         p.bold(&h.location),
                         p.dim(&h.hash)
                     );
-                    for l in h.intent.lines() {
-                        println!("  | {l}");
+                    if idx < 8 {
+                        for l in h.intent.lines() {
+                            println!("  | {l}");
+                        }
+                    } else if let Some(first) =
+                        h.intent.lines().map(str::trim).find(|l| !l.is_empty())
+                    {
+                        println!("  | {first}");
                     }
                     for ml in &h.matched_lines {
                         println!("  {} {ml}", p.dim("match:"));
                     }
                     if !h.callees.is_empty() {
-                        println!("  -> calls: {}", h.callees.join(", "));
+                        let shown = h.callees.len().min(8);
+                        let tail = if h.callees.len() > shown {
+                            format!(" (+{} more)", h.callees.len() - shown)
+                        } else {
+                            String::new()
+                        };
+                        println!("  -> calls: {}{tail}", h.callees[..shown].join(", "));
                     }
                     if !h.callers.is_empty() {
-                        println!("  <- called by: {}", h.callers.join(", "));
+                        let shown = h.callers.len().min(8);
+                        let tail = if h.callers.len() > shown {
+                            format!(" (+{} more)", h.callers.len() - shown)
+                        } else {
+                            String::new()
+                        };
+                        println!("  <- called by: {}{tail}", h.callers[..shown].join(", "));
+                    }
+                }
+                if !untracked_hits.is_empty() {
+                    let shown = untracked_hits.len().min(15);
+                    println!(
+                        "\nUntracked AST symbol(s) matching query ({}{}):",
+                        shown,
+                        if untracked_hits.len() > shown {
+                            format!(" of {}", untracked_hits.len())
+                        } else {
+                            String::new()
+                        }
+                    );
+                    for u in untracked_hits.iter().take(shown) {
+                        println!(
+                            "  [{}] {} @ {}",
+                            u.kind,
+                            p.bold(&u.name),
+                            p.bold(&u.location)
+                        );
+                        for ml in &u.matched_lines {
+                            println!("    {} {ml}", p.dim("match:"));
+                        }
                     }
                 }
             }

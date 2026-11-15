@@ -602,3 +602,49 @@ def caller(v: int) -> int:
         .expect("expected snippet at pkg/lib.py:9");
     assert!(snip.contains("@ref default pkg.callee sha256:deadbeefdeadbeef"));
 }
+
+#[test]
+fn cli_search_supports_regex_alternation_and_untracked_symbols() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("client.py"),
+        r#"def _is_https_redirect(url: str, location: str) -> bool:
+    return url.startswith("http://") and location.startswith("https://")
+
+# @scope client.send
+# @hash pending
+# Dispatch request and handle HTTPS redirect upgrades.
+def send(url: str, location: str) -> bool:
+    return _is_https_redirect(url, location)
+"#,
+    )
+    .unwrap();
+
+    let cfg = MelaConfig::default();
+    write_all_scope_hashes(root, &cfg);
+
+    let bin = env!("CARGO_BIN_EXE_mela");
+    let out = std::process::Command::new(bin)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--color",
+            "never",
+            "search",
+            r"def send\(|_is_https_redirect",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("client.send (fn) @ client.py:4-8"),
+        "expected matched scope in search output: {stdout}"
+    );
+    assert!(
+        stdout.contains("[fn] _is_https_redirect @ client.py:1-2"),
+        "expected untracked AST symbol in search output: {stdout}"
+    );
+}
