@@ -1,5 +1,5 @@
 // @scope.file cli.dispatch
-// @hash sha256:40a2f0f59c90b9d1
+// @hash sha256:265603b326e306a0
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:878dc45e40321814
@@ -7,7 +7,7 @@
 // @ref default core.hash sha256:82f629547c921cc9
 // @ref default core.validator sha256:7619e4d39fcacf42
 // @ref default core.graph sha256:7e052bc07e29715d
-// @ref default core.prompt sha256:4aa7bb61c9f13388
+// @ref default core.prompt sha256:5908b22f7898d0e4
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`).
 
@@ -30,7 +30,8 @@ use crate::hash::rewrite_scope_hashes_in_source_with_prefix;
 use crate::index::ProjectIndex;
 use crate::model::{BoundaryStyle, RelationKind, Scope};
 use crate::prompt::{
-    BOOTSTRAP_FILE, load_or_render_prompt, render_bootstrap_prompt, render_prompt,
+    BOOTSTRAP_FILE, load_or_render_prompt, prompt_path, render_bootstrap_prompt, render_prompt,
+    render_prompt_kind,
 };
 use crate::render::{
     mermaid::{format_dot, format_markdown_atlas, format_mermaid},
@@ -249,6 +250,10 @@ pub enum Commands {
         /// Print the incremental brownfield onboarding prompt (`non-mela -> mela`)
         #[arg(long)]
         bootstrap: bool,
+
+        /// Regenerate the prompt file from `.mela/config.toml` instead of printing it (use instead of shell redirection)
+        #[arg(long)]
+        write: bool,
     },
 }
 
@@ -560,9 +565,23 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Prompt { bootstrap } => {
+        Commands::Prompt { bootstrap, write } => {
             let root = resolve_root(cli.root, &cwd);
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
+            if write {
+                let path = prompt_path(&root, &cfg, bootstrap);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&path, render_prompt_kind(&cfg, bin_name, bootstrap))?;
+                let shown = path.strip_prefix(&root).unwrap_or(&path);
+                println!(
+                    "Wrote {} prompt to {}",
+                    if bootstrap { "bootstrap" } else { "workflow" },
+                    shown.display()
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
             let prompt = load_or_render_prompt(&root, &cfg, bin_name, bootstrap)?;
             print!("{prompt}");
             Ok(ExitCode::SUCCESS)

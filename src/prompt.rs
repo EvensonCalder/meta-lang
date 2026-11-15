@@ -1,10 +1,10 @@
 // @scope.file core.prompt
-// @hash sha256:4aa7bb61c9f13388
+// @hash sha256:5908b22f7898d0e4
 // @implements spec.brownfield sha256:44849078acd64d96
 // Renders localized (`en`/`zh`) workflow prompts (`mela prompt` and `--bootstrap`).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -296,24 +296,36 @@ fn render_bootstrap_zh(cfg: &MelaConfig, bin_name: &str) -> String {
     )
 }
 
+pub fn prompt_path(root: &Path, cfg: &MelaConfig, bootstrap: bool) -> PathBuf {
+    if bootstrap {
+        root.join(".mela").join(BOOTSTRAP_FILE)
+    } else {
+        root.join(&cfg.prompt.file)
+    }
+}
+
+pub fn render_prompt_kind(cfg: &MelaConfig, bin_name: &str, bootstrap: bool) -> String {
+    if bootstrap {
+        render_bootstrap_prompt(cfg, bin_name)
+    } else {
+        render_prompt(cfg, bin_name)
+    }
+}
+
 pub fn load_or_render_prompt(
     root: &Path,
     cfg: &MelaConfig,
     bin_name: &str,
     bootstrap: bool,
 ) -> Result<String> {
-    if bootstrap {
-        let boot_path = root.join(".mela").join(BOOTSTRAP_FILE);
-        if boot_path.exists() {
-            return Ok(fs::read_to_string(boot_path)?);
+    let path = prompt_path(root, cfg, bootstrap);
+    // Empty files fall back to the built-in prompt (guards against `mela prompt > prompt.md` self-truncation).
+    match fs::read_to_string(&path) {
+        Ok(text) if !text.trim().is_empty() => Ok(text),
+        Ok(_) => Ok(render_prompt_kind(cfg, bin_name, bootstrap)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(render_prompt_kind(cfg, bin_name, bootstrap))
         }
-        return Ok(render_bootstrap_prompt(cfg, bin_name));
-    }
-
-    let custom_path = root.join(&cfg.prompt.file);
-    if custom_path.exists() {
-        Ok(fs::read_to_string(custom_path)?)
-    } else {
-        Ok(render_prompt(cfg, bin_name))
+        Err(e) => Err(e.into()),
     }
 }

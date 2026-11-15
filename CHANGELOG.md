@@ -2,6 +2,14 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Prompt Self-Truncation (`src/prompt.rs`)**: `mela prompt > .mela/prompt.md` previously truncated the file before `mela` read it, printing (and committing) an empty prompt. Empty or whitespace-only prompt files now fall back to the built-in rendered prompt, and the restored `.mela/prompt.md` files are regenerated.
+
+### Added
+- **`mela prompt --write [--bootstrap]`**: Regenerates `.mela/prompt.md` (or `.mela/bootstrap.md`) from `.mela/config.toml` in place, replacing error-prone shell redirection.
+
 ## [0.1.1] - 2026-11-15
 
 ### Fixed
