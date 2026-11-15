@@ -1,10 +1,10 @@
 // @scope.file cli.dispatch
-// @hash sha256:5df1cf591065caf3
+// @hash sha256:d6b21e13bcc6ffeb
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:c1a7ccb40aed1a03
-// @ref default core.hash sha256:bf49b0ad6729f022
+// @ref default core.index sha256:680793a673896c28
+// @ref default core.hash sha256:1debc72fe57cd100
 // @ref default core.validator sha256:463387a755c515e0
 // @ref default core.graph sha256:7e052bc07e29715d
 // @ref default core.prompt sha256:000b53012e9bcc57
@@ -20,11 +20,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use globset::{Glob, GlobSet, GlobSetBuilder};
-use ignore::WalkBuilder;
 use serde::Serialize;
 
-use crate::config::{AdapterMode, CONFIG_FILE, MELA_DIR, MelaConfig, PROMPT_FILE};
+use crate::config::{AdapterMode, CONFIG_FILE, MELA_DIR, MelaConfig, PROMPT_FILE, RequireFnScope};
 use crate::graph::{
     GraphExpand, NavDirection, build_context_view, build_graph_data, build_inspect_view,
 };
@@ -417,7 +415,8 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             let selected = resolve_check_paths(&root, &cwd, &paths)?;
-            let index = ProjectIndex::build(&root, &selected, &cfg)?;
+            let need_unannotated = cfg.scope.require_fn_scope != RequireFnScope::None;
+            let index = ProjectIndex::build_for_query(&root, &selected, &cfg, need_unannotated)?;
             let mut report = validate_project(&index, &cfg, strict);
             if !selected.is_empty() {
                 let subset_count = index
@@ -458,7 +457,7 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
         Commands::Inspect { scopes, format } => {
             let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
-            let index = ProjectIndex::build(&root, &[], &cfg)?;
+            let index = ProjectIndex::build_for_query(&root, &[], &cfg, false)?;
             let mut views = Vec::new();
             for s in &scopes {
                 let Some(view) = build_inspect_view(&index, s) else {
@@ -496,7 +495,7 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             let scope = scope.or(focus);
             let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
-            let index = ProjectIndex::build(&root, &[], &cfg)?;
+            let index = ProjectIndex::build_for_query(&root, &[], &cfg, false)?;
             let effective_depth = depth.unwrap_or_else(|| {
                 if scope.is_none() {
                     2
@@ -548,7 +547,7 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             let focus = scope.or(focus);
             let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
-            let index = ProjectIndex::build(&root, &[], &cfg)?;
+            let index = ProjectIndex::build_for_query(&root, &[], &cfg, false)?;
             let effective_depth = depth.unwrap_or(cfg.graph.default_depth);
             let effective_dir: NavDirection =
                 if focus.is_some() && direction == GraphDirectionArg::Down {
@@ -1022,8 +1021,8 @@ fn cmd_status(
     p: Painter,
     bin_name: &str,
 ) -> Result<()> {
-    let index = ProjectIndex::build(root, &[], cfg)?;
-    let scanned_by_ext = collect_scanned_extensions(root, cfg)?;
+    let index = ProjectIndex::build_for_query(root, &[], cfg, true)?;
+    let scanned_by_ext = index.scanned_by_ext.clone();
     let check = validate_project(&index, cfg, false);
 
     let synced_scopes = index.scopes.values().filter(|s| s.hash_matches()).count();
@@ -1046,11 +1045,15 @@ fn cmd_status(
     let mut untracked_by_file: BTreeMap<String, Vec<UntrackedSymbolItem>> = BTreeMap::new();
 
     for sym in &index.symbols {
-        let explicitly_ignored = index.ignored_symbol_lines.iter().any(|(f, line)| {
-            f == &sym.file
-                && *line < sym.start_line
-                && sym.attr_start_line.min(sym.start_line) <= *line + 3
-        });
+        let explicitly_ignored = index
+            .ignored_symbol_spans
+            .iter()
+            .any(|(f, s, e)| f == &sym.file && *s <= sym.start_line && sym.end_line <= *e)
+            || index.ignored_symbol_lines.iter().any(|(f, line)| {
+                f == &sym.file
+                    && *line < sym.start_line
+                    && sym.attr_start_line.min(sym.start_line) <= *line + 3
+            });
         if explicitly_ignored {
             continue;
         }
@@ -1243,145 +1246,6 @@ fn format_ext_breakdown(by_ext: &BTreeMap<String, usize>) -> String {
         parts.push(format!("+{rest} other"));
     }
     format!(" ({})", parts.join(", "))
-}
-
-fn collect_scanned_extensions(root: &Path, cfg: &MelaConfig) -> Result<BTreeMap<String, usize>> {
-    let build_set = |patterns: &[String]| -> Result<GlobSet> {
-        let mut b = GlobSetBuilder::new();
-        for pat in patterns {
-            b.add(Glob::new(pat)?);
-        }
-        Ok(b.build()?)
-    };
-    let exclude = build_set(&cfg.project.exclude)?;
-    let mut dir_builder = GlobSetBuilder::new();
-    for pat in &cfg.project.exclude {
-        if let Some(prefix) = pat.strip_suffix("/**")
-            && !prefix.is_empty()
-        {
-            dir_builder.add(Glob::new(prefix)?);
-            if !prefix.starts_with("**/") && !prefix.contains('/') {
-                dir_builder.add(Glob::new(&format!("**/{prefix}"))?);
-            }
-        }
-    }
-    let exclude_dirs = dir_builder.build()?;
-    let include = if cfg.project.include.is_empty() {
-        None
-    } else {
-        Some(build_set(&cfg.project.include)?)
-    };
-
-    let targets: Vec<PathBuf> = static_include_roots_for_status(root, &cfg.project.include)
-        .unwrap_or_else(|| vec![root.to_path_buf()]);
-
-    let mut files = Vec::new();
-    for target in targets {
-        if target.is_file() {
-            let rel = to_rel_slash_path(root, &target);
-            if !exclude.is_match(&rel) && include.as_ref().is_none_or(|inc| inc.is_match(&rel)) {
-                files.push(target);
-            }
-            continue;
-        }
-        if !target.exists() {
-            continue;
-        }
-        let root_buf = root.to_path_buf();
-        let dir_pruner = exclude_dirs.clone();
-        let mut wb = WalkBuilder::new(&target);
-        wb.hidden(false)
-            .parents(false)
-            .git_ignore(true)
-            .git_exclude(true)
-            .add_custom_ignore_filename(".melaignore");
-        let root_melaignore = root.join(".melaignore");
-        if root_melaignore.is_file() {
-            let _ = wb.add_ignore(root_melaignore);
-        }
-        let root_gitignore = root.join(".gitignore");
-        if root_gitignore.is_file() {
-            let _ = wb.add_ignore(root_gitignore);
-        }
-        wb.filter_entry(move |entry| {
-            let p = entry.path();
-            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                let rel = to_rel_slash_path(&root_buf, p);
-                if rel == ".git" || rel == ".mela" || dir_pruner.is_match(&rel) {
-                    return false;
-                }
-            }
-            true
-        });
-        for entry in wb.build().flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            let rel = to_rel_slash_path(root, p);
-            if rel.starts_with(".git/")
-                || rel.starts_with(".mela/")
-                || rel == ".melaignore"
-                || rel == ".gitignore"
-            {
-                continue;
-            }
-            if exclude.is_match(&rel) {
-                continue;
-            }
-            if let Some(inc) = &include
-                && !inc.is_match(&rel)
-            {
-                continue;
-            }
-            files.push(p.to_path_buf());
-        }
-    }
-    files.sort();
-    files.dedup();
-
-    let mut by_ext = BTreeMap::new();
-    for path in files {
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_else(|| "no-ext".to_string());
-        *by_ext.entry(ext).or_insert(0) += 1;
-    }
-    Ok(by_ext)
-}
-
-fn static_include_roots_for_status(
-    root: &Path,
-    include_patterns: &[String],
-) -> Option<Vec<PathBuf>> {
-    if include_patterns.is_empty() {
-        return None;
-    }
-    let mut roots = Vec::new();
-    for pat in include_patterns {
-        let trimmed = pat.trim_start_matches("./");
-        let mut segs = Vec::new();
-        for seg in trimmed.split('/') {
-            if seg.is_empty() || seg.contains(['*', '?', '[', '{', '!']) {
-                break;
-            }
-            segs.push(seg);
-        }
-        if segs.is_empty() {
-            return None;
-        }
-        let mut pb = root.to_path_buf();
-        for s in segs {
-            pb.push(s);
-        }
-        if pb.exists() {
-            roots.push(pb);
-        }
-    }
-    Some(roots)
 }
 
 #[derive(Serialize)]
@@ -2020,7 +1884,7 @@ fn cmd_hash(
     format: BasicFormat,
     p: Painter,
 ) -> Result<()> {
-    let mut index = ProjectIndex::build(root, &[], cfg)?;
+    let mut index = ProjectIndex::build_for_query(root, &[], cfg, false)?;
 
     let prev_declared: BTreeMap<String, Option<String>> = index
         .scopes
@@ -2064,8 +1928,9 @@ fn cmd_hash(
         }
         // Rebuild index when files changed so post-insertion line numbers & `.mela/cache.json` stay exact
         if !updated_ids.is_empty() {
-            index = ProjectIndex::build(root, &[], cfg)?;
+            index = ProjectIndex::build_for_query(root, &[], cfg, false)?;
         }
+        let _ = index.save_cache_if_initialized();
     }
 
     let selected: Vec<&Scope> = if filter_scopes.is_empty() {

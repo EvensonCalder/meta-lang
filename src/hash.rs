@@ -1,9 +1,9 @@
 // @scope.file core.hash
-// @hash sha256:bf49b0ad6729f022
+// @hash sha256:1debc72fe57cd100
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.model sha256:16705db21c844f26
-// @ref default core.scanner sha256:8b54ff08f535fb0a
+// @ref default core.scanner sha256:139042c896377dc3
 // Deterministic `Normalize` + `ScopeHash` engine and bottom-up Scope `@hash` writer.
 
 use sha2::{Digest, Sha256};
@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::config::{MelaConfig, NestedBoundaryRule};
 use crate::model::Scope;
 use crate::scanner::{
-    CommentSyntax, byte_is_masked, scan_code_line_for_comment, split_lines_with_offsets,
+    CommentSyntax, LineSlice, byte_is_masked, scan_code_line_for_comment, split_lines_with_offsets,
 };
 
 pub fn normalize_scope_content(
@@ -31,6 +31,16 @@ pub fn normalize_scope_content_with_literals(
     cfg: &MelaConfig,
 ) -> String {
     let lines = split_lines_with_offsets(source);
+    normalize_scope_content_with_lines(&lines, scope, file_scopes, literal_ranges, cfg)
+}
+
+pub fn normalize_scope_content_with_lines(
+    lines: &[LineSlice<'_>],
+    scope: &Scope,
+    file_scopes: &[Scope],
+    literal_ranges: &[(usize, usize)],
+    cfg: &MelaConfig,
+) -> String {
     let syntax = CommentSyntax::for_path(&scope.span.file);
 
     // Find maximal nested child scopes inside `scope` when using exclusive boundaries
@@ -74,7 +84,7 @@ pub fn normalize_scope_content_with_literals(
     let mut skip_until_line: usize = 0;
     let mut in_block_comment: Option<&'static str> = None;
 
-    for l in &lines {
+    for l in lines {
         if l.line_no > scope.span.end_line {
             break;
         }
@@ -95,26 +105,36 @@ pub fn normalize_scope_content_with_literals(
         {
             out_lines.push(format!("<<@scope:{}>>", child.id));
             skip_until_line = child.span.end_line;
-            advance_block_comment_only(
-                line_text,
-                l.line_no,
-                line_start_byte,
-                literal_ranges,
-                syntax,
-                &mut in_block_comment,
-            );
+            if in_block_comment.is_some()
+                || (syntax.slash_block && line_text.contains("/*"))
+                || (syntax.html_block && line_text.contains("<!--"))
+            {
+                advance_block_comment_only(
+                    line_text,
+                    l.line_no,
+                    line_start_byte,
+                    literal_ranges,
+                    syntax,
+                    &mut in_block_comment,
+                );
+            }
             continue;
         }
 
         if !in_governed_span {
-            advance_block_comment_only(
-                line_text,
-                l.line_no,
-                line_start_byte,
-                literal_ranges,
-                syntax,
-                &mut in_block_comment,
-            );
+            if in_block_comment.is_some()
+                || (syntax.slash_block && line_text.contains("/*"))
+                || (syntax.html_block && line_text.contains("<!--"))
+            {
+                advance_block_comment_only(
+                    line_text,
+                    l.line_no,
+                    line_start_byte,
+                    literal_ranges,
+                    syntax,
+                    &mut in_block_comment,
+                );
+            }
             continue;
         }
 
@@ -168,8 +188,19 @@ pub fn compute_scope_hash_with_literals(
     literal_ranges: &[(usize, usize)],
     cfg: &MelaConfig,
 ) -> String {
+    let lines = split_lines_with_offsets(source);
+    compute_scope_hash_with_lines(&lines, scope, file_scopes, literal_ranges, cfg)
+}
+
+pub fn compute_scope_hash_with_lines(
+    lines: &[LineSlice<'_>],
+    scope: &Scope,
+    file_scopes: &[Scope],
+    literal_ranges: &[(usize, usize)],
+    cfg: &MelaConfig,
+) -> String {
     let normalized =
-        normalize_scope_content_with_literals(source, scope, file_scopes, literal_ranges, cfg);
+        normalize_scope_content_with_lines(lines, scope, file_scopes, literal_ranges, cfg);
     let mut hasher = Sha256::new();
     hasher.update(normalized.as_bytes());
     let full_hex = hex::encode(hasher.finalize());
@@ -423,30 +454,25 @@ fn normalize_governed_line(
     };
 
     let trimmed_body = frame.body.trim();
+    let Some(after_pfx) = trimmed_body.strip_prefix(tag_prefix) else {
+        return NormalizedLine::Keep(trimmed_right.to_string());
+    };
 
     // Rule 1: Omit standalone `@hash` directive lines completely
-    if !frame.is_inline_code {
-        let hash_kw = format!("{tag_prefix}hash");
-        if let Some(after) = trimmed_body.strip_prefix(&hash_kw)
-            && (after.is_empty() || after.starts_with(char::is_whitespace))
-        {
-            return NormalizedLine::Omit;
-        }
+    if !frame.is_inline_code
+        && let Some(after) = after_pfx.strip_prefix("hash")
+        && (after.is_empty() || after.starts_with(char::is_whitespace))
+    {
+        return NormalizedLine::Omit;
     }
 
     // Rule 2 & 3: Strip version/hash tokens from `@ref`, `@ref.begin`, `@implements`
-    let kw_ref_begin = format!("{tag_prefix}ref.begin");
-    let kw_ref = format!("{tag_prefix}ref");
-    let kw_imp = format!("{tag_prefix}implements");
-    for (kw, is_imp) in [
-        (kw_ref_begin.as_str(), false),
-        (kw_ref.as_str(), false),
-        (kw_imp.as_str(), true),
-    ] {
-        if let Some(rest) = trimmed_body.strip_prefix(kw)
+    for (suffix_kw, is_imp) in [("ref.begin", false), ("ref", false), ("implements", true)] {
+        if let Some(rest) = after_pfx.strip_prefix(suffix_kw)
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
-            let canonical = canonicalize_ref_tokens(kw, is_imp, rest.trim());
+            let kw = format!("{tag_prefix}{suffix_kw}");
+            let canonical = canonicalize_ref_tokens(&kw, is_imp, rest.trim());
             let formatted = if frame.space_after_prefix {
                 format!("{} {canonical}{}", frame.lead_prefix, frame.trail_suffix)
             } else {

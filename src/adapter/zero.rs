@@ -1,14 +1,14 @@
 // @scope.file adapter.zero
-// @hash sha256:8153025ab964885c
+// @hash sha256:9da606db0724b706
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default core.scanner sha256:8b54ff08f535fb0a
+// @ref default core.scanner sha256:139042c896377dc3
 // Language-agnostic `melao` fallback block resolver without Tree-sitter grammars.
 
 use std::path::Path;
 
 use crate::adapter::AdapterAnalysis;
 use crate::scanner::{
-    BacktickMode, CommentSyntax, consume_template_literal, is_rust_lifetime_quote,
+    BacktickMode, CommentSyntax, LineSlice, consume_template_literal, is_rust_lifetime_quote,
     split_lines_with_offsets, try_consume_rust_raw_string,
 };
 
@@ -43,6 +43,15 @@ pub fn fallback_block_end_for_path(
     header_end_line: usize,
 ) -> Option<(usize, usize)> {
     let lines = split_lines_with_offsets(source);
+    fallback_block_end_with_lines(rel_path, source, &lines, header_end_line)
+}
+
+pub fn fallback_block_end_with_lines(
+    rel_path: &str,
+    source: &str,
+    lines: &[LineSlice<'_>],
+    header_end_line: usize,
+) -> Option<(usize, usize)> {
     let mut first_after = None;
     for (idx, l) in lines.iter().enumerate() {
         if l.line_no > header_end_line && !l.text.trim().is_empty() {
@@ -53,7 +62,7 @@ pub fn fallback_block_end_for_path(
     let scan_from = first_after?;
     let syntax = CommentSyntax::for_path(rel_path);
     let (per_line_code, starts_in_literal) =
-        tokenize_code_from_line(source, &lines, scan_from, syntax, rel_path.is_empty());
+        tokenize_code_from_line(source, lines, scan_from, syntax, rel_path.is_empty());
 
     let idx = (scan_from..lines.len()).find(|&k| !per_line_code[k].trim().is_empty())?;
     let base_indent = indent_width(lines[idx].text);

@@ -1,31 +1,73 @@
 // @scope.file adapter.treesitter
-// @hash sha256:fefb8b28101218b5
+// @hash sha256:c80530eab9124493
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.model sha256:16705db21c844f26
-// @ref default core.scanner sha256:8b54ff08f535fb0a
+// @ref default core.scanner sha256:139042c896377dc3
 // Tree-sitter AST adapter (`rust`/`py`/`go`/`ts`/`js`) for spans, calls, and literal masks.
 
-use tree_sitter::{Node, Parser};
+use std::cell::RefCell;
+
+use tree_sitter::{Node, Parser, Tree};
 
 use crate::adapter::AdapterAnalysis;
 use crate::model::{AstSymbol, DetectedCall};
 use crate::scanner::{LineSlice, split_lines_with_offsets};
 
-pub fn extract_string_literal_ranges(source: &str, lang_key: &str) -> Vec<(usize, usize)> {
-    let mut parser = Parser::new();
-    let ts_lang = match lang_key {
-        "rust" => tree_sitter_rust::LANGUAGE.into(),
-        "python" => tree_sitter_python::LANGUAGE.into(),
-        "go" => tree_sitter_go::LANGUAGE.into(),
-        "typescript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
-        "javascript" => tree_sitter_javascript::LANGUAGE.into(),
-        _ => return Vec::new(),
-    };
-    if parser.set_language(&ts_lang).is_err() {
-        return Vec::new();
+#[derive(Default)]
+struct ParserPool {
+    rust: Option<Parser>,
+    python: Option<Parser>,
+    go: Option<Parser>,
+    typescript: Option<Parser>,
+    tsx: Option<Parser>,
+    javascript: Option<Parser>,
+}
+
+impl ParserPool {
+    fn parse(&mut self, source: &str, lang_key: &str) -> Option<(&'static str, Tree)> {
+        let (adapter_name, slot, lang_fn): (
+            &'static str,
+            &mut Option<Parser>,
+            fn() -> tree_sitter::Language,
+        ) = match lang_key {
+            "rust" => ("rust", &mut self.rust, || tree_sitter_rust::LANGUAGE.into()),
+            "python" => ("python", &mut self.python, || {
+                tree_sitter_python::LANGUAGE.into()
+            }),
+            "go" => ("go", &mut self.go, || tree_sitter_go::LANGUAGE.into()),
+            "typescript" => ("typescript", &mut self.typescript, || {
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
+            }),
+            "tsx" => ("typescript", &mut self.tsx, || {
+                tree_sitter_typescript::LANGUAGE_TSX.into()
+            }),
+            "javascript" => ("javascript", &mut self.javascript, || {
+                tree_sitter_javascript::LANGUAGE.into()
+            }),
+            _ => return None,
+        };
+        let parser = if let Some(p) = slot.as_mut() {
+            p
+        } else {
+            let mut p = Parser::new();
+            p.set_language(&lang_fn()).ok()?;
+            slot.insert(p)
+        };
+        let tree = parser.parse(source, None)?;
+        Some((adapter_name, tree))
     }
-    let Some(tree) = parser.parse(source, None) else {
+}
+
+thread_local! {
+    static PARSER_POOL: RefCell<ParserPool> = RefCell::new(ParserPool::default());
+}
+
+fn parse_with_pool(source: &str, lang_key: &str) -> Option<(&'static str, Tree)> {
+    PARSER_POOL.with(|pool| pool.borrow_mut().parse(source, lang_key))
+}
+
+pub fn extract_string_literal_ranges(source: &str, lang_key: &str) -> Vec<(usize, usize)> {
+    let Some((_adapter_name, tree)) = parse_with_pool(source, lang_key) else {
         return Vec::new();
     };
     let mut ranges = Vec::new();
@@ -58,29 +100,27 @@ fn collect_literal_spans(node: Node<'_>, out: &mut Vec<(usize, usize)>) {
 }
 
 pub fn analyze(rel_path: &str, source: &str, lang_key: &str) -> AdapterAnalysis {
-    let mut parser = Parser::new();
-    let (adapter_name, ts_lang) = match lang_key {
-        "rust" => ("rust", tree_sitter_rust::LANGUAGE.into()),
-        "python" => ("python", tree_sitter_python::LANGUAGE.into()),
-        "go" => ("go", tree_sitter_go::LANGUAGE.into()),
-        "typescript" => (
-            "typescript",
-            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        ),
-        "tsx" => ("typescript", tree_sitter_typescript::LANGUAGE_TSX.into()),
-        "javascript" => ("javascript", tree_sitter_javascript::LANGUAGE.into()),
-        _ => return crate::adapter::zero::analyze(rel_path, source),
-    };
-
-    if parser.set_language(&ts_lang).is_err() {
-        return crate::adapter::zero::analyze(rel_path, source);
-    }
-
-    let Some(tree) = parser.parse(source, None) else {
-        return crate::adapter::zero::analyze(rel_path, source);
-    };
-
     let lines = split_lines_with_offsets(source);
+    match analyze_single_pass(rel_path, source, &lines, lang_key) {
+        Some((_ranges, analysis)) => analysis,
+        None => crate::adapter::zero::analyze(rel_path, source),
+    }
+}
+
+/// Parses `source` once using the thread-local Tree-sitter pool and extracts both
+/// literal byte masks and AST symbol/call analysis from the same syntax tree.
+pub fn analyze_single_pass(
+    rel_path: &str,
+    source: &str,
+    lines: &[LineSlice<'_>],
+    lang_key: &str,
+) -> Option<(Vec<(usize, usize)>, AdapterAnalysis)> {
+    let (adapter_name, tree) = parse_with_pool(source, lang_key)?;
+    let root_node = tree.root_node();
+
+    let mut literal_ranges = Vec::new();
+    collect_literal_spans(root_node, &mut literal_ranges);
+
     let mut out = AdapterAnalysis {
         adapter_name,
         symbols: Vec::new(),
@@ -90,16 +130,16 @@ pub fn analyze(rel_path: &str, source: &str, lang_key: &str) -> AdapterAnalysis 
     };
 
     walk_node(
-        tree.root_node(),
+        root_node,
         rel_path,
         source.as_bytes(),
-        &lines,
+        lines,
         adapter_name,
         false,
         &mut out,
     );
 
-    out
+    Some((literal_ranges, out))
 }
 
 fn walk_node(

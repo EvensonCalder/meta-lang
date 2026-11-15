@@ -1,22 +1,25 @@
 // @scope.file adapter.dispatch
-// @hash sha256:2d0dc158899d9c8c
+// @hash sha256:ca0f9ae1646f507a
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default adapter.treesitter sha256:fefb8b28101218b5
-// @ref default adapter.zero sha256:8153025ab964885c
+// @ref default adapter.treesitter sha256:c80530eab9124493
+// @ref default adapter.zero sha256:9da606db0724b706
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.model sha256:16705db21c844f26
 // Dispatches file analysis between Tree-sitter language adapters and `zero` mode.
 
+#[cfg(feature = "treesitter")]
 pub mod treesitter;
 pub mod zero;
 
 use std::path::Path;
 
-use crate::config::{AdapterMode, MelaConfig};
+#[cfg(feature = "treesitter")]
+use crate::config::AdapterMode;
+use crate::config::MelaConfig;
 use crate::model::{
     AstSymbol, BoundaryStyle, DetectedCall, Diagnostic, DiagnosticCode, Scope, Severity,
 };
-use crate::scanner::{CommentSyntax, split_lines_with_offsets};
+use crate::scanner::{CommentSyntax, LineSlice, split_lines_with_offsets};
 
 #[derive(Debug, Default)]
 pub struct AdapterAnalysis {
@@ -28,49 +31,106 @@ pub struct AdapterAnalysis {
     pub namespace: Option<String>,
 }
 
+fn classify_lang_key(rel_path: &str) -> Option<&'static str> {
+    let ext = Path::new(rel_path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if ext.eq_ignore_ascii_case("rs") {
+        Some("rust")
+    } else if ext.eq_ignore_ascii_case("py")
+        || ext.eq_ignore_ascii_case("pyi")
+        || ext.eq_ignore_ascii_case("pyw")
+    {
+        Some("python")
+    } else if ext.eq_ignore_ascii_case("go") {
+        Some("go")
+    } else if ext.eq_ignore_ascii_case("ts")
+        || ext.eq_ignore_ascii_case("mts")
+        || ext.eq_ignore_ascii_case("cts")
+    {
+        Some("typescript")
+    } else if ext.eq_ignore_ascii_case("tsx") {
+        Some("tsx")
+    } else if ext.eq_ignore_ascii_case("js")
+        || ext.eq_ignore_ascii_case("mjs")
+        || ext.eq_ignore_ascii_case("cjs")
+        || ext.eq_ignore_ascii_case("jsx")
+    {
+        Some("javascript")
+    } else if ext.eq_ignore_ascii_case("md")
+        || ext.eq_ignore_ascii_case("markdown")
+        || ext.eq_ignore_ascii_case("mdx")
+    {
+        Some("markdown")
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "treesitter")]
+fn should_use_treesitter(lang_key: Option<&str>, cfg: &MelaConfig) -> bool {
+    cfg.language.mode == AdapterMode::Auto
+        && lang_key.filter(|&k| k != "markdown").is_some_and(|k| {
+            let normalized = if k == "tsx" { "typescript" } else { k };
+            cfg.language.adapters.is_empty()
+                || cfg
+                    .language
+                    .adapters
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(normalized))
+        })
+}
+
 pub fn compute_literal_ranges(
     rel_path: &str,
     source: &str,
     cfg: &MelaConfig,
 ) -> Vec<(usize, usize)> {
-    let ext = Path::new(rel_path)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    if matches!(ext.as_str(), "md" | "markdown" | "mdx") {
+    let lang_key = classify_lang_key(rel_path);
+    if lang_key == Some("markdown") {
         return zero::extract_markdown_fence_ranges(source);
     }
 
-    let lang_key = match ext.as_str() {
-        "rs" => Some("rust"),
-        "py" | "pyi" | "pyw" => Some("python"),
-        "go" => Some("go"),
-        "ts" | "mts" | "cts" => Some("typescript"),
-        "tsx" => Some("tsx"),
-        "js" | "mjs" | "cjs" | "jsx" => Some("javascript"),
-        _ => None,
-    };
-
-    let use_treesitter = cfg.language.mode == AdapterMode::Auto
-        && lang_key
-            .map(|k| {
-                let normalized = if k == "tsx" { "typescript" } else { k };
-                cfg.language.adapters.is_empty()
-                    || cfg
-                        .language
-                        .adapters
-                        .iter()
-                        .any(|a| a.eq_ignore_ascii_case(normalized))
-            })
-            .unwrap_or(false);
-
-    if use_treesitter && let Some(lk) = lang_key {
-        treesitter::extract_string_literal_ranges(source, lk)
-    } else {
-        zero::extract_zero_multiline_string_ranges_for_path(rel_path, source)
+    #[cfg(feature = "treesitter")]
+    if should_use_treesitter(lang_key, cfg)
+        && let Some(lk) = lang_key
+    {
+        return treesitter::extract_string_literal_ranges(source, lk);
     }
+
+    let _ = cfg;
+    zero::extract_zero_multiline_string_ranges_for_path(rel_path, source)
+}
+
+/// Single-pass file parser: extracts literal byte ranges and AST symbols/calls in one parse.
+pub fn parse_file_single_pass(
+    rel_path: &str,
+    source: &str,
+    lines: &[LineSlice<'_>],
+    cfg: &MelaConfig,
+) -> (Vec<(usize, usize)>, AdapterAnalysis) {
+    let lang_key = classify_lang_key(rel_path);
+    if lang_key == Some("markdown") {
+        return (
+            zero::extract_markdown_fence_ranges(source),
+            zero::analyze(rel_path, source),
+        );
+    }
+
+    #[cfg(feature = "treesitter")]
+    if should_use_treesitter(lang_key, cfg)
+        && let Some(lk) = lang_key
+        && let Some(res) = treesitter::analyze_single_pass(rel_path, source, lines, lk)
+    {
+        return res;
+    }
+
+    let _ = (lines, cfg);
+    (
+        zero::extract_zero_multiline_string_ranges_for_path(rel_path, source),
+        zero::analyze(rel_path, source),
+    )
 }
 
 pub fn analyze_and_bind_file(
@@ -79,50 +139,33 @@ pub fn analyze_and_bind_file(
     scopes: &mut [Scope],
     cfg: &MelaConfig,
 ) -> AdapterAnalysis {
-    let ext = Path::new(rel_path)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let lines = split_lines_with_offsets(source);
+    let lang_key = classify_lang_key(rel_path);
 
-    let lang_key = match ext.as_str() {
-        "rs" => Some("rust"),
-        "py" | "pyi" | "pyw" => Some("python"),
-        "go" => Some("go"),
-        "ts" | "mts" | "cts" => Some("typescript"),
-        "tsx" => Some("tsx"),
-        "js" | "mjs" | "cjs" | "jsx" => Some("javascript"),
-        "md" | "markdown" | "mdx" => Some("markdown"),
-        _ => None,
-    };
-
-    let use_treesitter = cfg.language.mode == AdapterMode::Auto
-        && lang_key
-            .map(|k| {
-                let normalized = if k == "tsx" { "typescript" } else { k };
-                cfg.language.adapters.is_empty()
-                    || cfg
-                        .language
-                        .adapters
-                        .iter()
-                        .any(|a| a.eq_ignore_ascii_case(normalized))
-            })
-            .unwrap_or(false);
-
-    let mut analysis = if use_treesitter {
-        match lang_key {
-            Some("rust" | "python" | "go" | "typescript" | "tsx" | "javascript") => {
-                treesitter::analyze(rel_path, source, lang_key.unwrap())
+    let mut analysis = {
+        #[cfg(feature = "treesitter")]
+        {
+            if should_use_treesitter(lang_key, cfg)
+                && let Some(lk) = lang_key
+            {
+                treesitter::analyze_single_pass(rel_path, source, &lines, lk)
+                    .map(|(_, a)| a)
+                    .unwrap_or_else(|| zero::analyze(rel_path, source))
+            } else {
+                zero::analyze(rel_path, source)
             }
-            _ => zero::analyze(rel_path, source),
         }
-    } else {
-        zero::analyze(rel_path, source)
+        #[cfg(not(feature = "treesitter"))]
+        {
+            let _ = lang_key;
+            zero::analyze(rel_path, source)
+        }
     };
 
-    bind_scopes_to_symbols(
+    bind_scopes_with_lines(
         rel_path,
         source,
+        &lines,
         scopes,
         &analysis.symbols,
         &mut analysis.diagnostics,
@@ -131,15 +174,15 @@ pub fn analyze_and_bind_file(
     analysis
 }
 
-fn bind_scopes_to_symbols(
+pub fn bind_scopes_with_lines(
     rel_path: &str,
     source: &str,
+    lines: &[LineSlice<'_>],
     scopes: &mut [Scope],
     symbols: &[AstSymbol],
     diagnostics: &mut Vec<Diagnostic>,
     cfg: &MelaConfig,
 ) {
-    let lines = split_lines_with_offsets(source);
     let syntax = CommentSyntax::for_path(rel_path);
     let scope_starts: Vec<usize> = scopes.iter().map(|s| s.span.start_line).collect();
 
@@ -169,7 +212,7 @@ fn bind_scopes_to_symbols(
                         sym.start_line > scope.header_start_line
                             && sym.end_line >= scope.header_end_line
                             && gap_has_no_other_scope_or_code(
-                                &lines,
+                                lines,
                                 syntax,
                                 &scope_starts,
                                 scope.header_end_line,
@@ -186,9 +229,12 @@ fn bind_scopes_to_symbols(
                     if scope.kind == "unit" {
                         scope.kind = sym.kind.clone();
                     }
-                } else if let Some((end_line, end_byte)) =
-                    zero::fallback_block_end_for_path(rel_path, source, scope.header_end_line)
-                {
+                } else if let Some((end_line, end_byte)) = zero::fallback_block_end_with_lines(
+                    rel_path,
+                    source,
+                    lines,
+                    scope.header_end_line,
+                ) {
                     scope.span.end_line = end_line;
                     scope.span.end_byte = end_byte;
                 } else {
@@ -255,6 +301,19 @@ pub fn bind_ignored_lines_to_symbols(
         return Vec::new();
     }
     let lines = split_lines_with_offsets(source);
+    bind_ignored_lines_with_lines(rel_path, &lines, scopes, symbols, ignored_lines)
+}
+
+pub fn bind_ignored_lines_with_lines(
+    rel_path: &str,
+    lines: &[LineSlice<'_>],
+    scopes: &[Scope],
+    symbols: &[AstSymbol],
+    ignored_lines: &[usize],
+) -> Vec<(usize, usize)> {
+    if ignored_lines.is_empty() || symbols.is_empty() {
+        return Vec::new();
+    }
     let syntax = CommentSyntax::for_path(rel_path);
     let scope_starts: Vec<usize> = scopes.iter().map(|s| s.span.start_line).collect();
     let mut spans = Vec::new();
@@ -264,7 +323,7 @@ pub fn bind_ignored_lines_to_symbols(
             .filter(|sym| {
                 sym.start_line > ig_line
                     && gap_has_no_other_scope_or_code(
-                        &lines,
+                        lines,
                         syntax,
                         &scope_starts,
                         ig_line,

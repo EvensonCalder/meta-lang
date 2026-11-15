@@ -1,18 +1,19 @@
 // @scope.file core.index
-// @hash sha256:c1a7ccb40aed1a03
+// @hash sha256:680793a673896c28
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.model sha256:16705db21c844f26
-// @ref default core.scanner sha256:8b54ff08f535fb0a
-// @ref default core.hash sha256:bf49b0ad6729f022
+// @ref default core.scanner sha256:139042c896377dc3
+// @ref default core.hash sha256:1debc72fe57cd100
 // @ref default core.external sha256:2facbccc57d510b9
-// @ref default adapter.dispatch sha256:2d0dc158899d9c8c
+// @ref default adapter.dispatch sha256:ca0f9ae1646f507a
 // Pruned filesystem walker, Scope/Reference graph builder, and `.mela/cache.json` serializer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -22,12 +23,12 @@ use serde::{Deserialize, Serialize};
 use crate::adapter;
 use crate::config::{CACHE_FILE, MELA_DIR, MelaConfig};
 use crate::external::ExternalDepsIndex;
-use crate::hash::compute_scope_hash_with_literals;
+use crate::hash::compute_scope_hash_with_lines;
 use crate::model::{
     AstSymbol, DetectedCall, Diagnostic, DiagnosticCode, GraphEdge, Reference, RelationKind, Scope,
     Severity, hashes_match,
 };
-use crate::scanner::scan_file_with_options;
+use crate::scanner::{scan_file_with_lines, split_lines_with_offsets};
 use crate::{ANNOTATION_SPEC_VERSION, CLI_VERSION, DATA_SPEC_VERSION};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -45,6 +46,8 @@ pub struct ProjectIndex {
     pub scan_diagnostics: Vec<Diagnostic>,
     pub external_deps: ExternalDepsIndex,
     pub scanned_files: usize,
+    #[serde(default)]
+    pub scanned_by_ext: BTreeMap<String, usize>,
     /// Root-relative files selected by explicit path filters (`None` = whole project).
     #[serde(default)]
     pub focus_files: Option<BTreeSet<String>>,
@@ -53,8 +56,34 @@ pub struct ProjectIndex {
     pub file_namespaces: BTreeMap<String, String>,
 }
 
+enum PerFileOutcome {
+    IgnoredFile(String),
+    Indexed(Box<IndexedFileData>),
+}
+
+struct IndexedFileData {
+    rel_path: String,
+    ignored_lines: Vec<usize>,
+    ignored_spans: Vec<(usize, usize)>,
+    namespace: Option<String>,
+    scopes: Vec<Scope>,
+    references: Vec<Reference>,
+    symbols: Vec<AstSymbol>,
+    calls: Vec<DetectedCall>,
+    diagnostics: Vec<Diagnostic>,
+}
+
 impl ProjectIndex {
     pub fn build(root: &Path, filter_paths: &[PathBuf], cfg: &MelaConfig) -> Result<Self> {
+        Self::build_for_query(root, filter_paths, cfg, true)
+    }
+
+    pub fn build_for_query(
+        root: &Path,
+        filter_paths: &[PathBuf],
+        cfg: &MelaConfig,
+        include_unannotated_symbols: bool,
+    ) -> Result<Self> {
         let exclude_set = build_glob_set(&cfg.project.exclude)?;
         let exclude_dir_set = build_dir_prune_glob_set(&cfg.project.exclude)?;
         let include_set = if cfg.project.include.is_empty() {
@@ -90,6 +119,17 @@ impl ProjectIndex {
             Some(rels)
         };
 
+        let mut scanned_by_ext = BTreeMap::new();
+        for path in &files {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_else(|| "no-ext".to_string());
+            *scanned_by_ext.entry(ext).or_insert(0) += 1;
+        }
+
         let external_deps = ExternalDepsIndex::scan_root(root);
 
         let mut idx = ProjectIndex {
@@ -105,136 +145,127 @@ impl ProjectIndex {
             scan_diagnostics: Vec::new(),
             external_deps,
             scanned_files: files.len(),
+            scanned_by_ext,
             focus_files,
             file_namespaces: BTreeMap::new(),
         };
 
+        let outcomes: Vec<Option<PerFileOutcome>> = if files.len() <= 4 {
+            files
+                .iter()
+                .map(|p| process_single_file(root, p, cfg, include_unannotated_symbols))
+                .collect()
+        } else {
+            let n_workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .min(8)
+                .min(files.len());
+            let next_idx = AtomicUsize::new(0);
+            let worker_batches: Vec<Vec<(usize, PerFileOutcome)>> = std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(n_workers);
+                for _ in 0..n_workers {
+                    handles.push(s.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if i >= files.len() {
+                                break;
+                            }
+                            if let Some(out) = process_single_file(
+                                root,
+                                &files[i],
+                                cfg,
+                                include_unannotated_symbols,
+                            ) {
+                                local.push((i, out));
+                            }
+                        }
+                        local
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_default())
+                    .collect()
+            });
+            let mut ordered: Vec<Option<PerFileOutcome>> =
+                std::iter::repeat_with(|| None).take(files.len()).collect();
+            for batch in worker_batches {
+                for (i, out) in batch {
+                    ordered[i] = Some(out);
+                }
+            }
+            ordered
+        };
+
         let mut scope_locations: HashMap<String, (String, usize)> = HashMap::new();
 
-        for abs_path in files {
-            let Ok(bytes) = fs::read(&abs_path) else {
-                continue;
-            };
-            // Skip binary files containing NUL bytes in first 8 KiB
-            let sample_len = bytes.len().min(8192);
-            if bytes[..sample_len].contains(&0) {
-                continue;
-            }
-            let Ok(source) = String::from_utf8(bytes) else {
-                continue;
-            };
-
-            let rel_path = to_rel_slash_path(root, &abs_path);
-            let literal_ranges = adapter::compute_literal_ranges(&rel_path, &source, cfg);
-            let mut scan = scan_file_with_options(
-                &rel_path,
-                &source,
-                &literal_ranges,
-                &cfg.annotation.tag_prefix,
-            );
-            if scan.ignore_file {
-                idx.ignored_files.push(rel_path);
-                continue;
-            }
-            for ig_line in &scan.ignored_lines {
-                idx.ignored_symbol_lines.push((rel_path.clone(), *ig_line));
-            }
-            let mut analysis =
-                adapter::analyze_and_bind_file(&rel_path, &source, &mut scan.scopes, cfg);
-            for (ig_start, ig_end) in adapter::bind_ignored_lines_to_symbols(
-                &rel_path,
-                &source,
-                &scan.scopes,
-                &analysis.symbols,
-                &scan.ignored_lines,
-            ) {
-                idx.ignored_symbol_spans
-                    .push((rel_path.clone(), ig_start, ig_end));
-            }
-            if let Some(ns) = analysis.namespace.take() {
-                idx.file_namespaces.insert(rel_path.clone(), ns);
-            }
-
-            // Compute deterministic ScopeHash for every scope in this file
-            let file_scopes_snapshot = scan.scopes.clone();
-            for s in &mut scan.scopes {
-                s.computed_hash = compute_scope_hash_with_literals(
-                    &source,
-                    s,
-                    &file_scopes_snapshot,
-                    &literal_ranges,
-                    cfg,
-                );
-            }
-
-            // Re-bind Reference.source_scope, ignored_calls & DetectedCall.enclosing_scope to innermost enclosing Scope
-            for s in &mut scan.scopes {
-                s.ignored_calls.clear();
-            }
-            let mut stopped_line: Option<usize> = None;
-            for (line_no, sym) in &scan.ignored_calls {
-                if stopped_line == Some(*line_no) {
-                    continue;
+        for outcome in outcomes.into_iter().flatten() {
+            match outcome {
+                PerFileOutcome::IgnoredFile(rel_path) => {
+                    idx.ignored_files.push(rel_path);
                 }
-                if sym.starts_with(':') {
-                    stopped_line = Some(*line_no);
-                    continue;
-                }
-                let clean = if sym.ends_with(':') && !sym.ends_with("::") {
-                    stopped_line = Some(*line_no);
-                    sym.trim_end_matches(':')
-                } else {
-                    sym.as_str()
-                };
-                if !clean.is_empty()
-                    && let Some(s) = find_innermost_scope_mut(&mut scan.scopes, *line_no)
-                    && !s.ignored_calls.iter().any(|x| x == clean)
-                {
-                    s.ignored_calls.push(clean.to_string());
-                }
-            }
-            for r in &mut scan.references {
-                r.source_scope =
-                    find_innermost_scope(&scan.scopes, r.span.start_line).map(|s| s.id.clone());
-            }
-            for c in &mut analysis.calls {
-                c.enclosing_scope =
-                    find_innermost_scope(&scan.scopes, c.line).map(|s| s.id.clone());
-            }
+                PerFileOutcome::Indexed(data) => {
+                    let IndexedFileData {
+                        rel_path,
+                        ignored_lines,
+                        ignored_spans,
+                        namespace,
+                        scopes,
+                        references,
+                        symbols,
+                        calls,
+                        diagnostics,
+                    } = *data;
 
-            idx.scan_diagnostics.extend(scan.diagnostics);
-            idx.scan_diagnostics.extend(analysis.diagnostics);
-            idx.references.extend(scan.references);
-            idx.symbols.extend(analysis.symbols);
-            idx.calls.extend(analysis.calls);
+                    for ig_line in ignored_lines {
+                        idx.ignored_symbol_lines.push((rel_path.clone(), ig_line));
+                    }
+                    for (ig_start, ig_end) in ignored_spans {
+                        idx.ignored_symbol_spans
+                            .push((rel_path.clone(), ig_start, ig_end));
+                    }
+                    if let Some(ns) = namespace {
+                        idx.file_namespaces.insert(rel_path, ns);
+                    }
 
-            for scope in scan.scopes {
-                if let Some((prev_file, prev_line)) = scope_locations.get(&scope.id) {
-                    idx.scan_diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        code: DiagnosticCode::DuplicateScopeId,
-                        message: format!(
-                            "duplicate scope identity `{}` (already declared at {prev_file}:{prev_line})",
-                            scope.id
-                        ),
-                        file: Some(scope.span.file.clone()),
-                        line: Some(scope.span.start_line),
-                        scope_id: Some(scope.id.clone()),
-                        hint: Some("Give each Scope a unique identity within the project".to_string()),
-                    });
-                } else {
-                    scope_locations.insert(
-                        scope.id.clone(),
-                        (scope.span.file.clone(), scope.span.start_line),
-                    );
-                    idx.scopes.insert(scope.id.clone(), scope);
+                    idx.scan_diagnostics.extend(diagnostics);
+                    idx.references.extend(references);
+                    idx.symbols.extend(symbols);
+                    idx.calls.extend(calls);
+
+                    for scope in scopes {
+                        if let Some((prev_file, prev_line)) = scope_locations.get(&scope.id) {
+                            idx.scan_diagnostics.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: DiagnosticCode::DuplicateScopeId,
+                                message: format!(
+                                    "duplicate scope identity `{}` (already declared at {prev_file}:{prev_line})",
+                                    scope.id
+                                ),
+                                file: Some(scope.span.file.clone()),
+                                line: Some(scope.span.start_line),
+                                scope_id: Some(scope.id.clone()),
+                                hint: Some(
+                                    "Give each Scope a unique identity within the project"
+                                        .to_string(),
+                                ),
+                            });
+                        } else {
+                            scope_locations.insert(
+                                scope.id.clone(),
+                                (scope.span.file.clone(), scope.span.start_line),
+                            );
+                            idx.scopes.insert(scope.id.clone(), scope);
+                        }
+                    }
                 }
             }
         }
 
         idx.resolve_hierarchy(cfg);
         idx.build_edges();
-        let _ = idx.save_cache_if_initialized();
 
         Ok(idx)
     }
@@ -445,6 +476,151 @@ struct CacheSummary<'a> {
     scopes: &'a BTreeMap<String, Scope>,
     references: &'a [Reference],
     edges: &'a [GraphEdge],
+}
+
+fn process_single_file(
+    root: &Path,
+    abs_path: &Path,
+    cfg: &MelaConfig,
+    include_unannotated_symbols: bool,
+) -> Option<PerFileOutcome> {
+    let bytes = fs::read(abs_path).ok()?;
+    // Skip binary files containing NUL bytes in first 8 KiB
+    let sample_len = bytes.len().min(8192);
+    if bytes[..sample_len].contains(&0) {
+        return None;
+    }
+    let source = String::from_utf8(bytes).ok()?;
+
+    let pfx = if cfg.annotation.tag_prefix.is_empty() {
+        "@"
+    } else {
+        cfg.annotation.tag_prefix.as_str()
+    };
+    let has_tag_prefix = source.contains(pfx);
+
+    // Fast-path: unannotated files cannot declare Scopes, References, or directive diagnostics.
+    if !has_tag_prefix && !include_unannotated_symbols {
+        return None;
+    }
+
+    let rel_path = to_rel_slash_path(root, abs_path);
+    let lines = split_lines_with_offsets(&source);
+
+    if !has_tag_prefix {
+        let (_literal_ranges, analysis) =
+            adapter::parse_file_single_pass(&rel_path, &source, &lines, cfg);
+        if analysis.symbols.is_empty()
+            && analysis.diagnostics.is_empty()
+            && analysis.namespace.is_none()
+        {
+            return None;
+        }
+        return Some(PerFileOutcome::Indexed(Box::new(IndexedFileData {
+            rel_path,
+            ignored_lines: Vec::new(),
+            ignored_spans: Vec::new(),
+            namespace: analysis.namespace,
+            scopes: Vec::new(),
+            references: Vec::new(),
+            symbols: analysis.symbols,
+            calls: Vec::new(),
+            diagnostics: analysis.diagnostics,
+        })));
+    }
+
+    let (literal_ranges, mut analysis) =
+        adapter::parse_file_single_pass(&rel_path, &source, &lines, cfg);
+    let mut scan = scan_file_with_lines(
+        &rel_path,
+        source.len(),
+        &lines,
+        &literal_ranges,
+        &cfg.annotation.tag_prefix,
+    );
+    if scan.ignore_file {
+        return Some(PerFileOutcome::IgnoredFile(rel_path));
+    }
+
+    adapter::bind_scopes_with_lines(
+        &rel_path,
+        &source,
+        &lines,
+        &mut scan.scopes,
+        &analysis.symbols,
+        &mut analysis.diagnostics,
+        cfg,
+    );
+    let ignored_spans = adapter::bind_ignored_lines_with_lines(
+        &rel_path,
+        &lines,
+        &scan.scopes,
+        &analysis.symbols,
+        &scan.ignored_lines,
+    );
+
+    // Compute deterministic ScopeHash for every scope in this file
+    let file_scopes_snapshot = scan.scopes.clone();
+    for s in &mut scan.scopes {
+        s.computed_hash =
+            compute_scope_hash_with_lines(&lines, s, &file_scopes_snapshot, &literal_ranges, cfg);
+    }
+
+    // Re-bind Reference.source_scope, ignored_calls & DetectedCall.enclosing_scope to innermost enclosing Scope
+    for s in &mut scan.scopes {
+        s.ignored_calls.clear();
+    }
+    let mut stopped_line: Option<usize> = None;
+    for (line_no, sym) in &scan.ignored_calls {
+        if stopped_line == Some(*line_no) {
+            continue;
+        }
+        if sym.starts_with(':') {
+            stopped_line = Some(*line_no);
+            continue;
+        }
+        let clean = if sym.ends_with(':') && !sym.ends_with("::") {
+            stopped_line = Some(*line_no);
+            sym.trim_end_matches(':')
+        } else {
+            sym.as_str()
+        };
+        if !clean.is_empty()
+            && let Some(s) = find_innermost_scope_mut(&mut scan.scopes, *line_no)
+            && !s.ignored_calls.iter().any(|x| x == clean)
+        {
+            s.ignored_calls.push(clean.to_string());
+        }
+    }
+    for r in &mut scan.references {
+        r.source_scope =
+            find_innermost_scope(&scan.scopes, r.span.start_line).map(|s| s.id.clone());
+    }
+    if scan.scopes.is_empty() {
+        analysis.calls.clear();
+        if !include_unannotated_symbols {
+            analysis.symbols.clear();
+        }
+    } else {
+        for c in &mut analysis.calls {
+            c.enclosing_scope = find_innermost_scope(&scan.scopes, c.line).map(|s| s.id.clone());
+        }
+    }
+
+    let mut diagnostics = scan.diagnostics;
+    diagnostics.extend(analysis.diagnostics);
+
+    Some(PerFileOutcome::Indexed(Box::new(IndexedFileData {
+        rel_path,
+        ignored_lines: scan.ignored_lines,
+        ignored_spans,
+        namespace: analysis.namespace,
+        scopes: scan.scopes,
+        references: scan.references,
+        symbols: analysis.symbols,
+        calls: analysis.calls,
+        diagnostics,
+    })))
 }
 
 fn find_innermost_scope(scopes: &[Scope], line: usize) -> Option<&Scope> {

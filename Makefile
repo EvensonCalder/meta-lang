@@ -8,6 +8,7 @@ fmt:
 
 clippy:
 	cargo clippy --all-targets -- -D warnings
+	cargo clippy --no-default-features --bin melao -- -D warnings
 
 test:
 	cargo test --all-targets

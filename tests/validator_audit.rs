@@ -773,3 +773,88 @@ fn linear_scaling_on_multi_hundred_scope_project() {
         "expected sub-2.5s build+validate on 276 scopes, took {elapsed:?}"
     );
 }
+
+#[test]
+fn parallel_index_determinism_unannotated_fast_path_and_readonly_cache() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join(".mela")).unwrap();
+    let cfg = MelaConfig::default();
+    fs::write(
+        root.join(".mela/config.toml"),
+        cfg.to_commented_toml().unwrap(),
+    )
+    .unwrap();
+
+    // 25 unannotated brownfield files that `build_for_query(..., false)` fast-paths past AST parsing
+    for i in 0..25 {
+        fs::write(
+            root.join(format!("legacy_{i:02}.rs")),
+            format!("pub fn legacy_fn_{i}(x: i32) -> i32 {{\n    x + {i}\n}}\n"),
+        )
+        .unwrap();
+    }
+
+    // 5 governed files including a deterministic DuplicateScopeId across `gov_1.rs` and `gov_3.rs`
+    fs::write(
+        root.join("gov_0.rs"),
+        "// @scope core.leaf\n// @hash pending\n// Core leaf.\npub fn leaf() -> i32 { 1 }\n",
+    )
+    .unwrap();
+    write_all_scope_hashes(root, &cfg);
+    let leaf_hash = ProjectIndex::build(root, &[], &cfg).unwrap().scopes["core.leaf"]
+        .computed_hash
+        .clone();
+
+    for g in 1..5 {
+        let scope_id = if g == 1 || g == 3 {
+            "core.dup".to_string()
+        } else {
+            format!("core.worker_{g}")
+        };
+        fs::write(
+            root.join(format!("gov_{g}.rs")),
+            format!(
+                "// @scope {scope_id}\n// @hash pending\n// @ref default core.leaf {leaf_hash}\n// Worker {g}.\npub fn run_{g}() -> i32 {{ leaf() }}\n"
+            ),
+        )
+        .unwrap();
+    }
+    write_all_scope_hashes(root, &cfg);
+
+    // Ensure read-only builds never create `.mela/cache.json`
+    let cache_file = root.join(".mela/cache.json");
+    assert!(!cache_file.exists());
+
+    let idx_full = ProjectIndex::build_for_query(root, &[], &cfg, true).unwrap();
+    let idx_fast = ProjectIndex::build_for_query(root, &[], &cfg, false).unwrap();
+    assert!(
+        !cache_file.exists(),
+        "read-only index builds must not write .mela/cache.json"
+    );
+
+    assert_eq!(idx_full.scanned_files, 30);
+    assert_eq!(idx_fast.scanned_files, 30);
+    assert_eq!(idx_full.scanned_by_ext, idx_fast.scanned_by_ext);
+    assert_eq!(idx_full.scopes, idx_fast.scopes);
+    assert_eq!(idx_full.edges, idx_fast.edges);
+    assert!(
+        idx_fast.symbols.len() < idx_full.symbols.len(),
+        "fast query mode should skip AST symbol extraction on unannotated brownfield files"
+    );
+
+    let rep_full = validate_project(&idx_full, &cfg, true);
+    let rep_fast = validate_project(&idx_fast, &cfg, true);
+    assert_eq!(rep_full.diagnostics, rep_fast.diagnostics);
+    // Deterministic first-file winner (`gov_1.rs` < `gov_3.rs`) regardless of thread scheduling
+    let dup = rep_fast
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::DuplicateScopeId)
+        .expect("expected DuplicateScopeId");
+    assert_eq!(dup.file.as_deref(), Some("gov_3.rs"));
+    assert!(dup.message.contains("gov_1.rs"));
+
+    idx_fast.save_cache_if_initialized().unwrap();
+    assert!(cache_file.exists());
+}

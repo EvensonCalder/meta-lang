@@ -1,5 +1,5 @@
 // @scope.file core.scanner
-// @hash sha256:8b54ff08f535fb0a
+// @hash sha256:139042c896377dc3
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // Universal comment-directive scanner with literal/fence masking and custom tag prefixes.
@@ -916,13 +916,14 @@ pub fn byte_is_masked(
     literal_ranges: &[(usize, usize)],
     inclusive_start: bool,
 ) -> bool {
-    literal_ranges.iter().any(|&(s, e)| {
+    let idx = literal_ranges.partition_point(|&(s, _)| {
         if inclusive_start {
-            byte_pos >= s && byte_pos < e
+            s <= byte_pos
         } else {
-            byte_pos > s && byte_pos < e
+            s < byte_pos
         }
-    })
+    });
+    idx > 0 && byte_pos < literal_ranges[idx - 1].1
 }
 
 fn strip_ref_ignore_reason(s: &str) -> &str {
@@ -961,6 +962,16 @@ pub fn scan_file_with_options(
     tag_prefix: &str,
 ) -> FileScanResult {
     let lines = split_lines_with_offsets(source);
+    scan_file_with_lines(rel_path, source.len(), &lines, literal_ranges, tag_prefix)
+}
+
+pub fn scan_file_with_lines(
+    rel_path: &str,
+    eof_byte: usize,
+    lines: &[LineSlice<'_>],
+    literal_ranges: &[(usize, usize)],
+    tag_prefix: &str,
+) -> FileScanResult {
     let mut result = FileScanResult::default();
     let syntax = CommentSyntax::for_path(rel_path);
     let is_markdown = syntax.is_markdown;
@@ -973,7 +984,7 @@ pub fn scan_file_with_options(
     let mut open_wrapped_ref: Option<OpenRef> = None;
     let mut pending_leading_ref: Option<OpenRef> = None;
 
-    for slice in &lines {
+    for slice in lines {
         // Skip lines starting strictly inside a multiline string literal or Markdown fenced code block
         let parsed_comment = if in_block_comment.is_none()
             && byte_is_masked(slice.start_byte, literal_ranges, is_markdown)
@@ -1437,7 +1448,6 @@ pub fn scan_file_with_options(
     }
 
     let eof_line = lines.last().map(|l| l.line_no).unwrap_or(1);
-    let eof_byte = source.len();
 
     for mut fs in file_scopes {
         fs.scope.span.end_line = eof_line;
@@ -1474,7 +1484,7 @@ pub fn scan_file_with_options(
 
     // For Markdown scopes whose comment-header intent is empty, extract clean prose from body
     if is_markdown {
-        populate_markdown_intents(&mut result.scopes, &lines);
+        populate_markdown_intents(&mut result.scopes, lines);
     }
 
     result
