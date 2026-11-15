@@ -1,8 +1,8 @@
 // @scope.file core.graph
-// @hash sha256:7eac82c994a7f7c1
+// @hash sha256:b3b02ac019c403cb
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:bb244195b683fea6
+// @ref default core.index sha256:1ccf8bada1f695c5
 // @ref default core.model sha256:2582de1523e27248
 // Tarjan SCC cycle detector, bidirectional navigator, and token-budgeted context builder.
 
@@ -299,7 +299,7 @@ pub fn build_graph_data(
 
     let top_roots: BTreeSet<String> = compute_top_roots(index).into_iter().collect();
     let roots = select_roots(index, focus, direction);
-    let visited_depths = bfs_reachable(index, &roots, max_depth, direction, focus.is_some());
+    let visited_depths = bfs_reachable(index, &roots, max_depth, direction);
 
     let mut nodes = Vec::new();
     for (id, &depth) in &visited_depths {
@@ -460,7 +460,7 @@ pub fn build_context_view(
         NavDirection::Down
     };
     let roots = select_roots(index, focus, dir);
-    let visited = bfs_reachable(index, &roots, max_depth, dir, true);
+    let visited = bfs_reachable(index, &roots, max_depth, dir);
     let scc_groups = detect_dependency_sccs(index)
         .into_iter()
         .filter(|g| g.members.iter().any(|m| visited.contains_key(m)))
@@ -655,7 +655,7 @@ fn compute_leaf_roots(index: &ProjectIndex) -> Vec<String> {
         .map(|s| s.id.clone())
         .collect();
 
-    let mut reachable = bfs_reachable(index, &leaves, usize::MAX, NavDirection::Up, true);
+    let mut reachable = bfs_reachable(index, &leaves, usize::MAX, NavDirection::Up);
     while index.scopes.keys().any(|id| !reachable.contains_key(id)) {
         let next_leaf = index
             .scopes
@@ -676,7 +676,6 @@ fn compute_leaf_roots(index: &ProjectIndex) -> Vec<String> {
             std::slice::from_ref(&seed_id),
             usize::MAX,
             NavDirection::Up,
-            true,
         );
         for (k, v) in extra {
             reachable.entry(k).or_insert(v);
@@ -709,8 +708,8 @@ fn compute_top_roots(index: &ProjectIndex) -> Vec<String> {
         .collect();
 
     // Ensure components trapped in an `@implements` cycle are still anchored by a deterministic root
-    let mut reachable = bfs_reachable(index, &top, usize::MAX, NavDirection::Down, true);
-    while reachable.len() < index.scopes.len() {
+    let mut reachable = bfs_reachable(index, &top, usize::MAX, NavDirection::Down);
+    while index.scopes.keys().any(|id| !reachable.contains_key(id)) {
         let next_root = index
             .scopes
             .values()
@@ -730,7 +729,6 @@ fn compute_top_roots(index: &ProjectIndex) -> Vec<String> {
             std::slice::from_ref(&seed_id),
             usize::MAX,
             NavDirection::Down,
-            true,
         );
         for (k, v) in extra {
             reachable.entry(k).or_insert(v);
@@ -746,7 +744,6 @@ fn bfs_reachable(
     roots: &[String],
     max_depth: usize,
     direction: NavDirection,
-    include_calls_down: bool,
 ) -> BTreeMap<String, usize> {
     let mut visited: BTreeMap<String, usize> = BTreeMap::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
@@ -776,10 +773,7 @@ fn bfs_reachable(
                     RelationKind::Implements if e.to == cur => {
                         next_nodes.push(e.from.clone());
                     }
-                    RelationKind::Depends if e.from == cur && include_calls_down => {
-                        next_nodes.push(e.to.clone());
-                    }
-                    RelationKind::Depends if e.from == cur && !include_calls_down => {
+                    RelationKind::Depends if e.from == cur => {
                         next_nodes.push(e.to.clone());
                     }
                     _ => {}

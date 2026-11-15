@@ -1,5 +1,5 @@
 // @scope.file core.index
-// @hash sha256:bb244195b683fea6
+// @hash sha256:1ccf8bada1f695c5
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
@@ -748,6 +748,19 @@ fn collect_files(
             .collect()
     };
 
+    let explicit_hidden = filter_paths.iter().any(|p| {
+        to_rel_slash_path(root, p)
+            .split('/')
+            .any(|seg| seg.starts_with('.') && seg != "." && seg != "..")
+    });
+    let allow_hidden = explicit_hidden
+        || include_patterns.iter().any(|pat| {
+            normalize_glob_str(pat)
+                .0
+                .split('/')
+                .any(|seg| seg.starts_with('.') && seg != "." && seg != "..")
+        });
+
     let root_ignore = build_root_ignore_matcher(root);
     let mut out = Vec::new();
     for target in targets {
@@ -784,6 +797,12 @@ fn collect_files(
         }
         wb.filter_entry(move |entry| {
             let p = entry.path();
+            if entry.depth() > 0
+                && !allow_hidden
+                && entry.file_name().as_encoded_bytes().starts_with(b".")
+            {
+                return false;
+            }
             if entry.file_type().is_some_and(|ft| ft.is_dir()) {
                 let rel = to_rel_slash_path(&root_buf, p);
                 if rel == ".git" || rel == ".mela" || dir_pruner.is_match(&rel) {

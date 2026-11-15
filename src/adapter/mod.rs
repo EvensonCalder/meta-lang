@@ -1,7 +1,7 @@
 // @scope.file adapter.dispatch
 // @hash sha256:8977c8a8d2d0397f
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default adapter.treesitter sha256:acc1373f7929dfbf
+// @ref default adapter.treesitter sha256:afbfee60c7527a62
 // @ref default adapter.zero sha256:1011ec507475c9b4
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.model sha256:2582de1523e27248

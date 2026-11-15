@@ -68,6 +68,6 @@ def verify_token(token: str, secret: str) -> str:
    - Drill into callers/impact with `mela context <scope> --reverse` or `mela inspect <s1> [<s2>...]`.
 2. **Create Code**: Write implementation + Scope Intent + `@ref` -> run `mela hash --write` -> fill in any newly created target hashes -> run `mela check`.
 3. **Modify Existing Code (Zero-Waste Sync)**:
-   - Edit code and update Scope Intent if behavior, design, or invariants changed.
-   - Run `mela hash --write` to refresh the modified Scope's hash; `mela` prints affected callers with exact `line N:` `@ref` snippets.
-   - Verify caller compatibility (`mela context <scope> --reverse` if not already in context), update each stale `@ref` hash directly (using the printed `line N:` snippet without redundant file reads), and run `mela check` until zero errors remain.
+   - Edit code, update Scope Intent if behavior or invariants changed, and include any newly added `@ref` lines up front (use `pending` if a new target hash does not exist yet).
+   - Run your language formatter / compiler / test suite FIRST (e.g., `gofmt`, `tsc`, `cargo check`, unit tests) so code edits and formatting are completely settled before syncing hashes.
+   - Run `mela hash --write` once: `mela` refreshes modified Scope hashes and prints both any scope-local issues (`EmptyScopeIntent`, `UnreferencedCall`) and affected caller `line N:` `@ref` snippets. If `mela hash --write` reports scope-local issues on a Scope, fix those first and re-run `mela hash --write` before finalizing caller `@ref` hashes; otherwise update each stale `@ref` hash directly in one pass and run `mela check` once at the end (avoid chaining `mela hash --write && mela check --strict` before updating stale `@ref`s).

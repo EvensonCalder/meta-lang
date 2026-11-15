@@ -1065,3 +1065,165 @@ fn parent_cycle_wholefile_calls_index_root_anchoring_and_semver_ranges() {
     assert_eq!(focused_rep.scope_count, 1);
     assert_eq!(focused_rep.reference_count, 0);
 }
+
+#[test]
+fn top_roots_ext_implements_cycle_hidden_dirs_ts_go_consts_and_hash_local_issues() {
+    use meta_lang::graph::{NavDirection, build_graph_data};
+    use std::process::Command;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    // 1. External deps + `@implements` cycle: `compute_top_roots` must not terminate early
+    // when `"ext:*"` nodes inflate `reachable.len() >= index.scopes.len()`.
+    fs::write(
+        root.join("package.json"),
+        r#"{ "dependencies": { "ky": "^1.7.0", "zod": "^3.23.0" } }"#,
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/constants.ts"),
+        r#"export const kyOptionKeys = {
+    retry: true,
+    timeout: true,
+} as const;
+
+export const beforeRetryOptionKeys = ['timeout', 'headers'] as const;
+
+export enum RetryPhase {
+    Fetch = 'fetch',
+    Body = 'body',
+}
+
+// @scope core.leaf
+// @hash pending
+// Leaf helper invoked by app.entry.
+export function runLeaf(): number {
+    return 42;
+}
+
+// @scope app.entry
+// @hash pending
+// @ref default ky@1.7.2
+// @ref default zod@3.23.8
+export function entryPoint(): number {
+    return runLeaf();
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/table.go"),
+        r#"package routing
+
+var reverseMethodMap = map[int]string{
+    1: "GET",
+}
+
+const MaxSegments = 16
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("DESIGN.md"),
+        r#"<!-- @scope.begin spec.alpha kind=spec -->
+<!-- @hash pending -->
+<!-- @implements spec.beta pending -->
+Alpha spec in cyclic realization pair.
+<!-- @scope.end -->
+
+<!-- @scope.begin spec.beta kind=spec -->
+<!-- @hash pending -->
+<!-- @implements spec.alpha pending -->
+Beta spec in cyclic realization pair.
+<!-- @scope.end -->
+"#,
+    )
+    .unwrap();
+
+    // 2. Hidden AI-agent harness directories (`.deja/`, `.codex/`) must be ignored by default
+    fs::create_dir_all(root.join(".deja")).unwrap();
+    fs::write(
+        root.join(".deja/live_rules.jsonl"),
+        "// @scope leaked.hidden\n// @hash pending\n// Should never be scanned.\n",
+    )
+    .unwrap();
+
+    let cfg = MelaConfig::default();
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert!(
+        !idx.scopes.contains_key("leaked.hidden"),
+        "hidden harness dot-directories must be pruned by default"
+    );
+    assert_eq!(idx.scopes.len(), 4);
+
+    // Verify TS top-level `const` / `enum` and Go package-level `var` / `const` symbols are indexed
+    let sym_names: Vec<(&str, &str, bool)> = idx
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind.as_str(), s.is_public))
+        .collect();
+    assert!(
+        sym_names.contains(&("kyOptionKeys", "const", true)),
+        "expected exported TS const symbol, got: {sym_names:?}"
+    );
+    assert!(
+        sym_names.contains(&("beforeRetryOptionKeys", "const", true)),
+        "expected exported TS array const symbol, got: {sym_names:?}"
+    );
+    assert!(
+        sym_names.contains(&("RetryPhase", "enum", true)),
+        "expected exported TS enum symbol, got: {sym_names:?}"
+    );
+    assert!(
+        sym_names.contains(&("reverseMethodMap", "const", false)),
+        "expected Go package var symbol, got: {sym_names:?}"
+    );
+    assert!(
+        sym_names.contains(&("MaxSegments", "const", true)),
+        "expected Go exported const symbol, got: {sym_names:?}"
+    );
+
+    // Verify `build_graph_data` anchors the `spec.alpha <-> spec.beta` cycle despite 2 `ext:*` nodes
+    let graph = build_graph_data(&idx, &cfg, None, 10, NavDirection::Down);
+    let node_ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert!(
+        node_ids.contains(&"spec.alpha") && node_ids.contains(&"spec.beta"),
+        "expected @implements cycle nodes to remain reachable in graph: {node_ids:?}"
+    );
+
+    // 3. Verify `mela search` finds TS `const` declarations & `mela hash --write` surfaces local issues
+    let mela_bin = env!("CARGO_BIN_EXE_mela");
+    let search_out = Command::new(mela_bin)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "search",
+            "kyOptionKeys|beforeRetryOptionKeys|reverseMethodMap",
+        ])
+        .output()
+        .unwrap();
+    assert!(search_out.status.success());
+    let search_stdout = String::from_utf8_lossy(&search_out.stdout);
+    assert!(
+        search_stdout.contains("[const] kyOptionKeys @ src/constants.ts:1-4")
+            && search_stdout.contains("[const] beforeRetryOptionKeys @ src/constants.ts:6-6")
+            && search_stdout.contains("[const] reverseMethodMap @ src/table.go:3-5"),
+        "expected exact const/var symbol spans in mela search: {search_stdout}"
+    );
+
+    let hash_out = Command::new(mela_bin)
+        .args(["--root", root.to_str().unwrap(), "hash", "--write"])
+        .output()
+        .unwrap();
+    assert!(hash_out.status.success());
+    let hash_stdout = String::from_utf8_lossy(&hash_out.stdout);
+    assert!(
+        hash_stdout.contains("EmptyScopeIntent")
+            && hash_stdout.contains("UnreferencedCall")
+            && hash_stdout.contains("core.leaf")
+            && hash_stdout.contains("scope-local issue(s) reported above"),
+        "expected `mela hash --write` to surface EmptyScopeIntent + UnreferencedCall preflight hints: {hash_stdout}"
+    );
+}

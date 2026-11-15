@@ -1,6 +1,6 @@
 // @scope.file render.mermaid
 // @hash sha256:667afb4c4ec4e6ae
-// @ref default core.graph sha256:7eac82c994a7f7c1
+// @ref default core.graph sha256:b3b02ac019c403cb
 // @ref default core.model sha256:2582de1523e27248
 // Exports graph topologies to Mermaid, Graphviz DOT, and Markdown architecture atlases.
 

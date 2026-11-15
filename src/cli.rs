@@ -1,13 +1,13 @@
 // @scope.file cli.dispatch
-// @hash sha256:7e665ebcb19785b8
+// @hash sha256:6f141734b0fde48c
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:bb244195b683fea6
+// @ref default core.index sha256:1ccf8bada1f695c5
 // @ref default core.hash sha256:322bf7ce71f6c7d3
-// @ref default core.validator sha256:80483cf9f8bd8670
-// @ref default core.graph sha256:7eac82c994a7f7c1
-// @ref default core.prompt sha256:1e8f7447ac264c30
+// @ref default core.validator sha256:c3f37c9920be98c3
+// @ref default core.graph sha256:b3b02ac019c403cb
+// @ref default core.prompt sha256:a81ba480416820f8
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // @ref default render.mermaid sha256:667afb4c4ec4e6ae
 // @ref default render.text sha256:b93b4ae7342b9c97
@@ -30,7 +30,7 @@ use crate::graph::{
 };
 use crate::hash::rewrite_scope_hashes_in_source_with_prefix;
 use crate::index::{ProjectIndex, to_rel_slash_path};
-use crate::model::{BoundaryStyle, RelationKind, Scope, Severity};
+use crate::model::{BoundaryStyle, DiagnosticCode, RelationKind, Scope, Severity};
 use crate::prompt::{
     BOOTSTRAP_FILE, load_or_render_prompt, prompt_path, render_bootstrap_prompt, render_prompt,
     render_prompt_kind,
@@ -447,7 +447,18 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
         } => {
             let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
-            cmd_hash(&root, &cfg, &scopes, write, all, format, painter)?;
+            cmd_hash(
+                &root,
+                &cfg,
+                HashArgs {
+                    filter_scopes: &scopes,
+                    write,
+                    show_all: all,
+                    format,
+                    painter,
+                    bin_name,
+                },
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Search { terms, any, format } => {
@@ -1249,6 +1260,15 @@ fn format_ext_breakdown(by_ext: &BTreeMap<String, usize>) -> String {
 }
 
 #[derive(Serialize)]
+struct ScopeLocalIssue {
+    code: DiagnosticCode,
+    location: String,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
+}
+
+#[derive(Serialize)]
 struct HashEntryReport {
     id: String,
     file: String,
@@ -1257,6 +1277,8 @@ struct HashEntryReport {
     computed_hash: String,
     status: String,
     updated: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    local_issues: Vec<ScopeLocalIssue>,
     stale_callers: Vec<StaleCallerInfo>,
 }
 
@@ -1891,15 +1913,24 @@ fn cmd_search(
     Ok(())
 }
 
-fn cmd_hash(
-    root: &Path,
-    cfg: &MelaConfig,
-    filter_scopes: &[String],
+struct HashArgs<'a> {
+    filter_scopes: &'a [String],
     write: bool,
     show_all: bool,
     format: BasicFormat,
-    p: Painter,
-) -> Result<()> {
+    painter: Painter,
+    bin_name: &'a str,
+}
+
+fn cmd_hash(root: &Path, cfg: &MelaConfig, args: HashArgs<'_>) -> Result<()> {
+    let HashArgs {
+        filter_scopes,
+        write,
+        show_all,
+        format,
+        painter: p,
+        bin_name,
+    } = args;
     let mut index = ProjectIndex::build_for_query(root, &[], cfg, false)?;
 
     let prev_declared: BTreeMap<String, Option<String>> = index
@@ -1949,6 +1980,38 @@ fn cmd_hash(
         let _ = index.save_cache_if_initialized();
     }
 
+    let check = validate_project(&index, cfg, false);
+    let mut local_issues_by_scope: BTreeMap<String, Vec<ScopeLocalIssue>> = BTreeMap::new();
+    for d in &check.diagnostics {
+        if matches!(
+            d.code,
+            DiagnosticCode::EmptyScopeIntent
+                | DiagnosticCode::MissingIntentSection
+                | DiagnosticCode::ScopeIntentTooLong
+                | DiagnosticCode::UnreferencedCall
+                | DiagnosticCode::EmptyRefIntent
+                | DiagnosticCode::RefTargetNotFound
+                | DiagnosticCode::ImplementsTargetNotFound
+                | DiagnosticCode::ParentTargetNotFound
+        ) && let Some(sid) = &d.scope_id
+        {
+            let location = match (&d.file, d.line) {
+                (Some(f), Some(l)) => format!("{f}:{l}"),
+                (Some(f), None) => f.clone(),
+                _ => sid.clone(),
+            };
+            local_issues_by_scope
+                .entry(sid.clone())
+                .or_default()
+                .push(ScopeLocalIssue {
+                    code: d.code,
+                    location,
+                    message: d.message.clone(),
+                    hint: d.hint.clone(),
+                });
+        }
+    }
+
     let selected: Vec<&Scope> = if filter_scopes.is_empty() {
         index.scopes.values().collect()
     } else {
@@ -1961,6 +2024,7 @@ fn cmd_hash(
     let mut file_lines_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut entries = Vec::new();
     let mut total_stale_callers = 0usize;
+    let mut total_local_issues = 0usize;
     for s in &selected {
         let updated = updated_ids.contains(&s.id);
         let original_decl = prev_declared.get(&s.id).cloned().flatten();
@@ -2004,6 +2068,10 @@ fn cmd_hash(
             })
             .collect();
         total_stale_callers += stale_callers.len();
+        let local_issues = local_issues_by_scope.remove(&s.id).unwrap_or_default();
+        if !compact_hide_local_issues(show_all, filter_scopes, status, &stale_callers, write) {
+            total_local_issues += local_issues.len();
+        }
 
         entries.push(HashEntryReport {
             id: s.id.clone(),
@@ -2013,6 +2081,7 @@ fn cmd_hash(
             computed_hash: s.computed_hash.clone(),
             status: status.to_string(),
             updated,
+            local_issues,
             stale_callers,
         });
     }
@@ -2032,7 +2101,12 @@ fn cmd_hash(
             let visible_entries: Vec<&HashEntryReport> = report
                 .entries
                 .iter()
-                .filter(|e| !compact || e.status != "up-to-date" || !e.stale_callers.is_empty())
+                .filter(|e| {
+                    !compact
+                        || e.status != "up-to-date"
+                        || !e.stale_callers.is_empty()
+                        || (write && !e.local_issues.is_empty())
+                })
                 .collect();
             let hidden_synced = report.entries.len().saturating_sub(visible_entries.len());
             if !visible_entries.is_empty() {
@@ -2062,6 +2136,21 @@ fn cmd_hash(
                     e.file,
                     e.line
                 );
+                for li in &e.local_issues {
+                    let hint_suffix = li
+                        .hint
+                        .as_deref()
+                        .map(|h| format!(" ({h})"))
+                        .unwrap_or_default();
+                    outln!(
+                        "             {} [{:?}] @ {}: {}{}",
+                        p.yellow("!"),
+                        li.code,
+                        li.location,
+                        li.message,
+                        p.dim(&hint_suffix)
+                    );
+                }
                 for sc in &e.stale_callers {
                     outln!(
                         "             {} stale reference in `{}` @ {} (has {}, target is now {})",
@@ -2093,6 +2182,13 @@ fn cmd_hash(
                     report.updated_count
                 );
             }
+            if total_local_issues > 0 {
+                outln!(
+                    "{} {} scope-local issue(s) reported above; adding Intent or `@ref` changes that Scope's hash — fix those first and re-run `{bin_name} hash --write` before finalizing caller `@ref` hashes.",
+                    p.yellow("Hint:"),
+                    total_local_issues
+                );
+            }
             if total_stale_callers > 0 {
                 outln!(
                     "{} {} downstream reference(s) now point to older Scope hashes; review compatibility and update their `@ref` hashes manually.",
@@ -2104,4 +2200,15 @@ fn cmd_hash(
     }
 
     Ok(())
+}
+
+fn compact_hide_local_issues(
+    show_all: bool,
+    filter_scopes: &[String],
+    status: &str,
+    stale_callers: &[StaleCallerInfo],
+    write: bool,
+) -> bool {
+    let compact = !show_all && filter_scopes.is_empty();
+    compact && status == "up-to-date" && stale_callers.is_empty() && !write
 }

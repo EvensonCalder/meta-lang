@@ -1,9 +1,9 @@
 // @scope.file core.validator
-// @hash sha256:80483cf9f8bd8670
+// @hash sha256:c3f37c9920be98c3
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:bb244195b683fea6
+// @ref default core.index sha256:1ccf8bada1f695c5
 // @ref default core.model sha256:2582de1523e27248
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 
@@ -1475,14 +1475,16 @@ fn check_ast_calls(
 
 fn is_placeholder_hash(s: &str) -> bool {
     let t = s.trim();
-    if t.is_empty()
-        || t.contains('<')
-        || t.contains('>')
-        || t.eq_ignore_ascii_case("pending")
-        || t.eq_ignore_ascii_case("todo")
+    let hex_part = t.strip_prefix("sha256:").unwrap_or(t);
+    if hex_part.is_empty()
+        || hex_part.contains('<')
+        || hex_part.contains('>')
+        || matches!(
+            hex_part.to_ascii_lowercase().as_str(),
+            "pending" | "todo" | "tbd" | "placeholder" | "none" | "xxx" | "xxxx"
+        )
     {
         return true;
     }
-    let hex_part = t.strip_prefix("sha256:").unwrap_or(t);
     hex_part.len() >= 4 && hex_part.chars().all(|c| c == '0')
 }

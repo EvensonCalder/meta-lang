@@ -1,5 +1,5 @@
 // @scope.file adapter.treesitter
-// @hash sha256:acc1373f7929dfbf
+// @hash sha256:afbfee60c7527a62
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default adapter.zero sha256:1011ec507475c9b4
 // @ref default core.model sha256:2582de1523e27248
@@ -553,6 +553,47 @@ fn extract_go_node(
                 }
             }
         }
+        "const_declaration" | "var_declaration"
+            if node.parent().is_some_and(|p| p.kind() == "source_file") =>
+        {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if matches!(ch.kind(), "const_spec" | "var_spec") {
+                    let is_grouped = ch.start_position().row > node.start_position().row
+                        || node_end_line_1based(ch) < node_end_line_1based(node);
+                    let span_node = if is_grouped { ch } else { node };
+                    let start_line = span_node.start_position().row + 1;
+                    let end_line = node_end_line_1based(span_node);
+                    let mut c2 = ch.walk();
+                    for name_node in ch.children_by_field_name("name", &mut c2) {
+                        if name_node.kind() != "identifier" {
+                            continue;
+                        }
+                        let name = node_text(name_node, src).to_string();
+                        if name.is_empty() || name == "_" {
+                            continue;
+                        }
+                        let is_pub = name
+                            .chars()
+                            .next()
+                            .is_some_and(|ch| ch.is_ascii_uppercase());
+                        out.symbols.push(AstSymbol {
+                            name,
+                            kind: "const".to_string(),
+                            is_public: is_pub,
+                            file: rel_path.to_string(),
+                            attr_start_line: start_line,
+                            start_line,
+                            end_line,
+                            start_byte: span_node.start_byte(),
+                            end_byte: line_end_byte(lines, end_line, span_node.end_byte()),
+                            receiver: None,
+                            owner: None,
+                        });
+                    }
+                }
+            }
+        }
         "call_expression" => {
             if let Some(func) = node.child_by_field_name("function")
                 && let Some(call) = parse_call_target(func, rel_path, src)
@@ -627,6 +668,7 @@ fn extract_ts_js_node(
         "class_declaration" => Some("class"),
         "interface_declaration" => Some("interface"),
         "type_alias_declaration" => Some("type"),
+        "enum_declaration" => Some("enum"),
         _ => None,
     };
 
@@ -687,33 +729,71 @@ fn extract_ts_js_node(
             });
         }
     } else if k == "lexical_declaration" {
-        // Support `export const foo = (...) => { ... }`
+        // Support `export const foo = (...) => { ... }` and top-level `const` / `export const` bindings
+        let is_top_level = parent_exported
+            || node
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), "program" | "module" | "internal_module"));
+        let outer = if parent_exported {
+            node.parent().unwrap_or(node)
+        } else {
+            node
+        };
+        let mut attr_start_row = outer.start_position().row;
+        let mut prev_opt = outer.prev_sibling();
+        while let Some(prev) = prev_opt {
+            if prev.kind() == "decorator" {
+                attr_start_row = prev.start_position().row;
+                prev_opt = prev.prev_sibling();
+            } else if prev.kind() == "comment" {
+                prev_opt = prev.prev_sibling();
+            } else {
+                break;
+            }
+        }
+        let mut c_count = node.walk();
+        let decl_count = node
+            .children(&mut c_count)
+            .filter(|ch| ch.kind() == "variable_declarator")
+            .count();
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "variable_declarator" {
                 let val_is_fn = ch
                     .child_by_field_name("value")
-                    .map(|v| matches!(v.kind(), "arrow_function" | "function_expression"))
-                    .unwrap_or(false);
-                if val_is_fn && let Some(name_node) = ch.child_by_field_name("name") {
+                    .is_some_and(|v| matches!(v.kind(), "arrow_function" | "function_expression"));
+                let sym_kind = if val_is_fn {
+                    Some("fn")
+                } else if is_top_level {
+                    Some("const")
+                } else {
+                    None
+                };
+                if let (Some(sk), Some(name_node)) = (sym_kind, ch.child_by_field_name("name"))
+                    && name_node.kind() == "identifier"
+                {
                     let name = node_text(name_node, src).to_string();
-                    let outer = if parent_exported {
-                        node.parent().unwrap_or(node)
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let span_node = if decl_count > 1 { ch } else { outer };
+                    let start_line = span_node.start_position().row + 1;
+                    let end_line = node_end_line_1based(span_node);
+                    let attr_line = if decl_count > 1 {
+                        start_line
                     } else {
-                        node
+                        attr_start_row + 1
                     };
-                    let start_line = outer.start_position().row + 1;
-                    let end_line = node_end_line_1based(outer);
                     out.symbols.push(AstSymbol {
                         name,
-                        kind: "fn".to_string(),
+                        kind: sk.to_string(),
                         is_public: parent_exported,
                         file: rel_path.to_string(),
-                        attr_start_line: start_line,
+                        attr_start_line: attr_line,
                         start_line,
                         end_line,
-                        start_byte: outer.start_byte(),
-                        end_byte: line_end_byte(lines, end_line, outer.end_byte()),
+                        start_byte: span_node.start_byte(),
+                        end_byte: line_end_byte(lines, end_line, span_node.end_byte()),
                         receiver: None,
                         owner: None,
                     });

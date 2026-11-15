@@ -1,5 +1,5 @@
 // @scope.file core.prompt
-// @hash sha256:1e8f7447ac264c30
+// @hash sha256:a81ba480416820f8
 // @implements spec.brownfield sha256:44849078acd64d96
 // Renders localized (`en`/`zh`) workflow prompts (`mela prompt` and `--bootstrap`).
 
@@ -168,9 +168,9 @@ def verify_token(token: str, secret: str) -> str:
    - Drill into callers/impact with `{bin} context <scope> --reverse` or `{bin} inspect <s1> [<s2>...]`.
 2. **Create Code**: Write implementation + Scope Intent + `{pfx}ref` -> run `{bin} hash --write` -> fill in any newly created target hashes -> run `{bin} check`.
 3. **Modify Existing Code (Zero-Waste Sync)**:
-   - Edit code and update Scope Intent if behavior, design, or invariants changed.
-   - Run `{bin} hash --write` to refresh the modified Scope's hash; `{bin}` prints affected callers with exact `line N:` `{pfx}ref` snippets.
-   - Verify caller compatibility (`{bin} context <scope> --reverse` if not already in context), update each stale `{pfx}ref` hash directly (using the printed `line N:` snippet without redundant file reads), and run `{bin} check` until zero errors remain.
+   - Edit code, update Scope Intent if behavior or invariants changed, and include any newly added `{pfx}ref` lines up front (use `pending` if a new target hash does not exist yet).
+   - Run your language formatter / compiler / test suite FIRST (e.g., `gofmt`, `tsc`, `cargo check`, unit tests) so code edits and formatting are completely settled before syncing hashes.
+   - Run `{bin} hash --write` once: `{bin}` refreshes modified Scope hashes and prints both any scope-local issues (`EmptyScopeIntent`, `UnreferencedCall`) and affected caller `line N:` `{pfx}ref` snippets. If `{bin} hash --write` reports scope-local issues on a Scope, fix those first and re-run `{bin} hash --write` before finalizing caller `{pfx}ref` hashes; otherwise update each stale `{pfx}ref` hash directly in one pass and run `{bin} check` once at the end (avoid chaining `{bin} hash --write && {bin} check --strict` before updating stale `{pfx}ref`s).
 "#,
         project_name = cfg.project.name,
         bin = bin_name,
@@ -311,8 +311,8 @@ fn render_prompt_zh(cfg: &MelaConfig, bin_name: &str) -> String {
 ## 2. 标准 CLI 工作流
 
 1. 理解架构与精确定位：`{bin} graph -i`（拓扑 + `file:start-end` + 意图摘要）、`{bin} context`、`{bin} search "foo|bar"`（支持正则、`camelCase`<->`snake_case` 自动互匹及文件级 Scope 内部符号精确行区间）、`{bin} context <scope> --reverse`
-2. 更新自身 Hash 并定位下游：`{bin} hash --write`（直接输出下游过期 `{pfx}ref` 所在 `line N:` 原文，审阅兼容性后可直接更新而无需重复读整文件）
-3. 规范校验：`{bin} check`
+2. 先验证代码再同步 Hash：完成编辑（含新增的 `{pfx}ref` 与 `Intent`）后，**先执行格式化、编译与单测**使代码定型，再运行一次 `{bin} hash --write`（若输出提示本 Scope 存在缺漏 `Intent` 或 `UnreferencedCall`，先补齐并再次 `hash --write`；随后根据输出的 `line N:` 原文一次性更新下游过期 `{pfx}ref` Hash，切勿在更新下游 `{pfx}ref` 前串联执行 `hash --write && check --strict`）
+3. 最终规范校验：`{bin} check`
 "#,
         project_name = cfg.project.name,
         bin = bin_name,
