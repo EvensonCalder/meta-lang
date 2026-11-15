@@ -48,8 +48,8 @@ cli = "0.1.0"
 | `[scope]` | `require_fn_scope` (`"none"` \| `"public"` \| `"all"`), `hierarchy_by_id`, `nested_boundary` | `"none"`, `true`, `"exclusive"` | Function coverage policy, dot-ID hierarchy inference, and child stubbing |
 | `[annotation]` | `tag_prefix`, `allow_header_scope`, `allow_default_ref` | `"@"`, `true`, `true` | Custom prefix (e.g. `"@mela."`) and shorthand toggles |
 | `[hash]` | `algorithm`, `hex_length` | `"sha256"`, `16` | Hash truncation length (`8..=64` hex chars) |
-| `[validation]` | `check_calls`, `check_external_deps`, `unreferenced_call_severity`, `ignore_calls` | `true`, `true`, `"error"` | AST call checking and manifest verification policies |
-| `[intent]` | `language`, `require_non_empty`, `max_lines`, `required_sections` | `"en"`, `true`, `60`, `[]` | Natural language (`en`, `zh-CN`, etc.) and conciseness limits |
+| `[validation]` | `check_calls`, `check_external_deps`, `unreferenced_call_severity`, `ignore_calls` | `true`, `true`, `"warning"` | AST call checking (non-blocking by default) and manifest verification policies |
+| `[intent]` | `language`, `require_non_empty`, `max_lines`, `required_sections` | `"en"`, `true`, `0`, `[]` | Natural language (`en`, `zh-CN`, etc.) and conciseness limits (`0` = unlimited) |
 | `[graph]` | `default_depth`, `detect_scc` | `3`, `true` | Traversal depth and Tarjan SCC cycle grouping |
 | `[prompt]` | `file`, `focus_areas`, `extra_rules` | `".mela/prompt.md"` | Custom project rules injected into `mela prompt` |
 

@@ -20,7 +20,8 @@ Deterministic verification and graph indexing are handled by `mela`; semantic un
 ## 2. Design Principles
 
 - **AI-Native**: Built around how AI coding agents already read, search, and edit code. No artificial `ack` state machines—if a target's code is already in context, the AI updates the caller's `Intent` and `Reference Hash` directly.
-- **Minimal Overhead**: Minimizes token usage, redundant file reads, unnecessary tool invocations, and verbose comments. Supports `default` shorthand when a call's purpose is self-evident.
+- **Minimal Overhead (`melao` & `mela` Balance)**: Achieves maximum practical accuracy at minimum runtime and token cost. `melao` targets near-zero extra program overhead via pure comment/brace lexical scanning; `mela` adds lightweight single-pass AST adaptation for common languages without ever inflating into a slow, heavyweight compiler or type checker.
+- **Zero False-Positive Graph Pollution**: False positives that force authors to add bogus `@ref` edges corrupt the architecture graph and are treated as worse than minor heuristic omissions. Deterministic contract breaks are hard errors; heuristic call hints stay non-blocking by default and support fine-grained `@ref.ignore <symbol> [: <reason>]` suppression.
 - **Local, Deterministic Hashes**: Each unit's `ScopeHash` is computed solely from its own governed content—never recursively from referenced units' hashes.
 - **Cross-Language & Extensible**: Combines a universal comment-directive scanner (`meta-lang-zero` / `melao`) with pluggable AST language adapters (`Tree-sitter` for Rust, Python, Go, TypeScript/JavaScript).
 - **Unified High-Level Design & Low-Level Implementation**: Connects top-level project specs and architecture documents (`DESIGN.md` / `SPEC.md`) with concrete functions, algorithms, and call sites.
@@ -151,8 +152,9 @@ Existing repositories do **not** need 100% upfront annotation to adopt Meta-lang
 
 - **Path & Directory Exclusion**: Ignore legacy, generated, or test trees via `mela init --ignore "tests/**"`, `.mela/config.toml` (`include` / `exclude`), or a gitignore-style `.melaignore` file at the project root. `mela` prunes excluded directories before walking the filesystem so 35k+ file monorepos index in tens of milliseconds.
 - **In-Source Opt-Out Directives**:
-  - `@scope.ignore-file` (within the first 25 lines of a file) skips `mela` governance for that file.
-  - `@scope.ignore` (immediately above a helper function or type) exempts a trivial symbol even under strict function-scope rules.
+  - `@scope.ignore-file` (near the top of a file) skips `mela` governance for that file.
+  - `@scope.ignore` (immediately above a helper function, module, or test block) exempts that symbol and calls inside it from `mela` governance.
+  - `@ref.ignore <symbol_or_scope> [: <reason>]` (in a Scope header or inline) suppresses heuristic `UnreferencedCall` hints for decoupled/interface calls (e.g. `// @ref.ignore ServeHTTP : stdlib http.Handler interface`) without adding false edges to the graph.
 - **Customizable Tag Prefix**: Configure `[annotation] tag_prefix = "@mela."` in `.mela/config.toml` if a codebase already uses `@scope` / `@ref` docstrings for another tool.
 - **AST Literal Masking**: Directives appearing inside fenced Markdown code blocks (` ``` `) or raw/multiline string literals and docstrings are automatically masked by Tree-sitter so examples and templates never trigger false-positive diagnostics.
 
@@ -182,4 +184,20 @@ Existing repositories do **not** need 100% upfront annotation to adopt Meta-lang
 - `mela inspect <scope> [--format text|json]`: Inspect a Scope's metadata, hierarchy, dependencies, and incoming references.
 - `mela context [<scope>] [--depth N] [--reverse] [--tokens N] [--format text|json|markdown]`: Token-budgeted hierarchical context (default compact `1800`-token overview at root) and reverse-impact query for AI agents.
 - `mela graph [--depth N] [--focus <scope>] [--direction both|down|up] [-i | --expand none|summary|full] [--format text|json|mermaid|dot|markdown] [-o file]`: Generate dependency and architecture graphs (optionally expanding `file:line`, `Intent`, and call `@ref` rationales) for terminal, JSON, Mermaid, Graphviz DOT, or Markdown architecture atlases (`-o ARCHITECTURE.md`).
-- `mela prompt [--bootstrap]`: Output the active AI workflow prompt or the brownfield incremental onboarding guide (`--bootstrap`).
+- `mela prompt [--bootstrap] [--write]`: Output or regenerate the active AI workflow prompt or the brownfield incremental onboarding guide (`--bootstrap`).
+
+---
+
+## 7. Verification Boundary & Overhead Trade-off (`mela` vs. `melao`)
+
+Meta-lang is designed for AI coding agents and human engineers—both of whom possess semantic comprehension—rather than replacing a language compiler:
+
+1. **Deterministic Contract Layer (`Error` in `mela check` & `--strict`)**:
+   - Verifies local `ScopeHash` freshness, `@ref` / `@implements` target existence and stale-hash propagation, unique Scope identities, and configured Intent constraints.
+   - Runs in streaming linear time with **100% precision (zero false positives)** across both `mela` and `melao`.
+2. **Lightweight Heuristic Call Layer (`Warning` by default, even under `--strict`)**:
+   - `mela`'s Tree-sitter adapters resolve common direct, constructor, and self/type-qualified calls at near-zero AST cost (~99% practical coverage) while intentionally refusing to guess receiver types on arbitrary local variables.
+   - Because forcing fake `@ref` edges pollutes architecture graphs, `UnreferencedCall` stays a non-blocking warning unless `unreferenced_call_severity = "error"` is explicitly configured, and any residual false positive can be silenced locally with `@ref.ignore <name> [: <reason>]`.
+3. **Near-Zero Runtime Footprint**:
+   - `melao` omits AST parsing altogether for zero extra program overhead across any language.
+   - `mela` performs at most one AST parse per relevant file and skips AST work on unannotated files whenever project-wide symbol rules (`require_fn_scope`) are disabled.

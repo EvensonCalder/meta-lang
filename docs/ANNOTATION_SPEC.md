@@ -54,8 +54,9 @@ Optional Scope metadata lines inside the header block:
 
 ### 3.3 Selective Opt-Out Directives
 
-- `@scope.ignore-file` (within the first 25 lines): Excludes the entire file from `mela` governance.
-- `@scope.ignore` (immediately above a symbol): Exempts that symbol from `require_fn_scope` checks.
+- `@scope.ignore-file` (near the top of a file): Excludes the entire file from `mela` governance.
+- `@scope.ignore` (immediately above a symbol or test module): Exempts that symbol and calls within it from `mela` governance.
+- `@ref.ignore <symbol_or_scope> [: <reason>]` (inside a Scope header or inline): Suppresses heuristic `UnreferencedCall` hints without adding false edges to the dependency graph.
 
 ---
 

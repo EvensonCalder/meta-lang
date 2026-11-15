@@ -44,7 +44,11 @@ def get_profile(token: str, secret: str) -> dict:
     return load_profile(verify_token(token, secret))
 ```
 
-Two binaries ship from the same crate: **`mela`** uses built-in Tree-sitter adapters (`Rust`, `Python`, `Go`, `TypeScript`, `JavaScript`, plus Markdown specs) for automatic declaration boundaries, call checking, and lockfile verification, while **`melao`** runs in pure language-agnostic `zero` mode across any language with comments.
+Two binaries ship from the same crate, reflecting an explicit **accuracy-vs.-overhead trade-off**:
+
+- **`melao` (Near-Zero Extra Overhead)**: Runs in pure language-agnostic lexical mode across *any* language with comments (and can be built without C grammars via `cargo build --release --no-default-features --bin melao`). It delivers deterministic `ScopeHash` calculation, stale `@ref` propagation, and architecture graph queries with virtually zero parsing overhead.
+- **`mela` (Lightweight Syntax Adaptation, Never a Compiler)**: Adds fast single-pass Tree-sitter adapters (`Rust`, `Python`, `Go`, `TypeScript`, `JavaScript`, plus Markdown specs) for declaration spans, inner-symbol `mela search` indexing, and high-confidence call hints—without attempting expensive compiler-grade type inference.
+- **Zero Graph Pollution**: Meta-lang serves humans and AI agents who already understand semantics. `mela check --strict` strictly enforces **deterministic contract integrity** (stale `@ref`/`@implements` hashes, modified Scope bodies, missing targets) while keeping heuristic call hints (`UnreferencedCall`) as **non-blocking warnings** by default and supporting fine-grained `@ref.ignore <symbol> : <reason>` opt-outs—so false positives never force fake dependency edges into your architecture graph.
 
 ---
 
