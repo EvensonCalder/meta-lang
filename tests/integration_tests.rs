@@ -6,7 +6,7 @@ use meta_lang::graph::{NavDirection, build_context_view, build_graph_data, build
 use meta_lang::hash::rewrite_scope_hashes_in_source;
 use meta_lang::index::ProjectIndex;
 use meta_lang::model::DiagnosticCode;
-use meta_lang::render::html::format_html;
+use meta_lang::render::mermaid::{format_dot, format_markdown_atlas, format_mermaid};
 use meta_lang::validator::validate_project;
 
 fn write_all_scope_hashes(root: &std::path::Path, cfg: &MelaConfig) {
@@ -183,9 +183,15 @@ pub fn pong(n: u32) -> u32 {
         vec!["cycle.ping".to_string(), "cycle.pong".to_string()]
     );
 
-    let html = format_html(&graph).unwrap();
-    assert!(html.contains("cycle.ping"));
-    assert!(html.contains("SCC"));
+    let mmd = format_mermaid(&graph);
+    assert!(mmd.contains("cycle.ping"));
+    assert!(mmd.contains("SCC"));
+    let dot = format_dot(&graph);
+    assert!(dot.contains("cycle.ping"));
+    assert!(dot.contains("SCC"));
+    let atlas = format_markdown_atlas(&graph);
+    assert!(atlas.contains("```mermaid"));
+    assert!(atlas.contains("SCC #"));
 }
 
 #[test]
@@ -364,10 +370,15 @@ fn example_auth_service_passes_validation() {
         .join("auth_service");
     let cfg = MelaConfig::load_from_root(&root, false).unwrap();
     let idx = ProjectIndex::build(&root, &[], &cfg).unwrap();
-    let rep = validate_project(&idx, &cfg, false);
+    assert!(
+        idx.scopes.len() >= 5,
+        "bundled examples/auth_service must discover its scopes even inside self-hosted repo, got {}",
+        idx.scopes.len()
+    );
+    let rep = validate_project(&idx, &cfg, true);
     assert!(
         rep.valid,
-        "bundled examples/auth_service must pass mela check: {rep:?}"
+        "bundled examples/auth_service must pass mela check --strict: {rep:?}"
     );
 }
 
@@ -646,5 +657,41 @@ def send(url: str, location: str) -> bool:
     assert!(
         stdout.contains("[fn] _is_https_redirect @ client.py:1-2"),
         "expected untracked AST symbol in search output: {stdout}"
+    );
+}
+
+#[test]
+fn decoupled_spec_versions_in_mela_config_validate_cleanly() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("lib.py"),
+        r#"# @scope core.add
+# @hash pending
+# Sum two integers without side effects.
+def add(a: int, b: int) -> int:
+    return a + b
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = MelaConfig::default();
+    assert_eq!(cfg.versions.annotation_spec, "0.1");
+    assert_eq!(cfg.versions.data_spec, "0.1");
+    write_all_scope_hashes(root, &cfg);
+
+    let idx = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert!(validate_project(&idx, &cfg, true).valid);
+
+    // Future unsupported annotation_spec version raises UnsupportedSpecVersion
+    cfg.versions.annotation_spec = "9.0".to_string();
+    let rep = validate_project(&idx, &cfg, false);
+    assert!(!rep.valid);
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::UnsupportedSpecVersion),
+        "expected UnsupportedSpecVersion diagnostic: {rep:?}"
     );
 }

@@ -1,11 +1,23 @@
+// @scope.file core.validator
+// @hash sha256:0780a3871ea9deee
+// @implements spec.architecture sha256:3a03da38dcefa943
+// @implements spec.hash_protocol sha256:db6f4877099b9c2b
+// @ref default core.config sha256:878dc45e40321814
+// @ref default core.index sha256:de734949f7b34011
+// @ref default core.model sha256:d87ebfec75cd5120
+// Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{MelaConfig, RequireFnScope, RuleSeverity};
+use crate::config::{
+    CONFIG_FILE, MELA_DIR, MelaConfig, RequireFnScope, RuleSeverity, is_supported_0_1_spec,
+};
 use crate::index::ProjectIndex;
 use crate::model::{BoundaryStyle, Diagnostic, DiagnosticCode, Scope, Severity, hashes_match};
+use crate::{ANNOTATION_SPEC_VERSION, DATA_SPEC_VERSION};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckReport {
@@ -24,6 +36,41 @@ pub struct CheckReport {
 
 pub fn validate_project(index: &ProjectIndex, cfg: &MelaConfig, strict: bool) -> CheckReport {
     let mut diags: Vec<Diagnostic> = index.scan_diagnostics.clone();
+    let config_rel = format!("{MELA_DIR}/{CONFIG_FILE}");
+
+    // 0. Check decoupled `.mela/config.toml` `[versions]` compatibility
+    if !is_supported_0_1_spec(&cfg.versions.annotation_spec) {
+        diags.push(Diagnostic {
+            severity: Severity::Error,
+            code: DiagnosticCode::UnsupportedSpecVersion,
+            message: format!(
+                "annotation_spec `{}` in `{config_rel}` is not supported by this CLI (supports `{ANNOTATION_SPEC_VERSION}.x`)",
+                cfg.versions.annotation_spec
+            ),
+            file: Some(config_rel.clone()),
+            line: Some(1),
+            scope_id: None,
+            hint: Some(format!(
+                "Upgrade `mela` or set `annotation_spec = \"{ANNOTATION_SPEC_VERSION}\"` in `{config_rel}`"
+            )),
+        });
+    }
+    if !is_supported_0_1_spec(&cfg.versions.data_spec) {
+        diags.push(Diagnostic {
+            severity: Severity::Error,
+            code: DiagnosticCode::UnsupportedSpecVersion,
+            message: format!(
+                "data_spec `{}` in `{config_rel}` is not supported by this CLI (supports `{DATA_SPEC_VERSION}.x`)",
+                cfg.versions.data_spec
+            ),
+            file: Some(config_rel),
+            line: Some(1),
+            scope_id: None,
+            hint: Some(format!(
+                "Upgrade `mela` or set `data_spec = \"{DATA_SPEC_VERSION}\"` in `.mela/config.toml`"
+            )),
+        });
+    }
 
     // 1. Check required function scopes (`require_fn_scope = "public" | "all"`)
     if cfg.scope.require_fn_scope != RequireFnScope::None {

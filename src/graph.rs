@@ -1,3 +1,11 @@
+// @scope.file core.graph
+// @hash sha256:64f834e8ab34245b
+// @implements spec.architecture sha256:3a03da38dcefa943
+// @ref default core.config sha256:878dc45e40321814
+// @ref default core.index sha256:de734949f7b34011
+// @ref default core.model sha256:d87ebfec75cd5120
+// Tarjan SCC cycle detector, bidirectional navigator, and token-budgeted context builder.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};

@@ -1,3 +1,9 @@
+// @scope.file adapter.zero
+// @hash sha256:0f4e27a2cddb69f0
+// @implements spec.architecture sha256:3a03da38dcefa943
+// @ref default core.scanner sha256:a44fbb7b3a090e3e
+// Language-agnostic `melao` fallback block resolver without Tree-sitter grammars.
+
 use crate::adapter::AdapterAnalysis;
 use crate::scanner::split_lines_with_offsets;
 
@@ -25,7 +31,28 @@ pub fn fallback_block_end(source: &str, header_end_line: usize) -> Option<(usize
     let first_line = lines[idx].text;
     let trimmed = first_line.trim();
 
-    // Case 1: Brace-delimited declaration (look for `{` within the signature header lines)
+    // Case 1: Indentation-delimited block (e.g., Python `def ...:` / `class ...:`)
+    if trimmed.ends_with(':') {
+        let base_indent = indent_width(first_line);
+        let mut last_line_no = lines[idx].line_no;
+        let mut last_end_byte = lines[idx].end_byte;
+        for l in &lines[idx + 1..] {
+            if l.text.trim().is_empty() {
+                continue;
+            }
+            if indent_width(l.text) > base_indent {
+                last_line_no = l.line_no;
+                last_end_byte = l.end_byte;
+            } else {
+                break;
+            }
+        }
+        if last_line_no > lines[idx].line_no {
+            return Some((last_line_no, last_end_byte));
+        }
+    }
+
+    // Case 2: Brace-delimited declaration (look for `{` within the signature header lines)
     let mut brace_depth: i32 = 0;
     let mut saw_open_brace = false;
     for l in &lines[idx..] {
@@ -46,27 +73,6 @@ pub fn fallback_block_end(source: &str, header_end_line: usize) -> Option<(usize
         }
         if !saw_open_brace && l.line_no > lines[idx].line_no + 6 {
             break;
-        }
-    }
-
-    // Case 2: Indentation-delimited block (e.g., Python `def ...:` or Ruby/Lua/Elixir)
-    if trimmed.ends_with(':') {
-        let base_indent = indent_width(first_line);
-        let mut last_line_no = lines[idx].line_no;
-        let mut last_end_byte = lines[idx].end_byte;
-        for l in &lines[idx + 1..] {
-            if l.text.trim().is_empty() {
-                continue;
-            }
-            if indent_width(l.text) > base_indent {
-                last_line_no = l.line_no;
-                last_end_byte = l.end_byte;
-            } else {
-                break;
-            }
-        }
-        if last_line_no > lines[idx].line_no {
-            return Some((last_line_no, last_end_byte));
         }
     }
 

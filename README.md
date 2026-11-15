@@ -1,43 +1,78 @@
 # Meta-lang (`mela` / `melao`)
 
-**Meta-lang** is an AI-native, language-agnostic code intent and dependency tracking system written in Rust.
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/CLI-v0.1.0-0f766e.svg)](CHANGELOG.md)
+[![Specs](https://img.shields.io/badge/Specs-annotation_0.1_%7C_data_0.1-4f46e5.svg)](docs/DATA_SPEC.md)
 
-It enables AI coding agents (and humans) to leave behind structured, verifiable, high-signal design intent (`Intent`) directly alongside code and specifications, while using deterministic **local Scope hashes** (`Hash`) to detect upstream behavioral or architectural changes without building a compiler or imposing rigid `ack` state machines.
+**Meta-lang** (`mela` & `melao`) is an AI-native, language-agnostic code intent and dependency tracking CLI written in Rust.
 
----
-
-## Key Features
-
-- **Dual Binaries (`mela` & `melao`)**:
-  - `mela`: Full multi-language CLI combining the universal directive scanner with built-in **Tree-sitter** adapters for **Rust**, **Python**, **Go**, **TypeScript**, and **JavaScript**, plus HTML-comment **Markdown** specs.
-  - `melao` (`meta-lang-zero`): Pure language-agnostic CLI preset (`--zero` mode) that works across *any* programming language using comment markers (`#`, `//`, `--`, `/* ... */`, `<!-- ... -->`).
-- **Clear AI vs. Tool Division of Labor**:
-  - `mela hash --write` automatically computes and updates **Scope Hashes** from normalized governed content.
-  - **Reference Hashes** (`@ref` / `@implements`) are **never** silently rewritten by `mela`—the AI updates them explicitly after verifying call semantics and upstream changes.
-- **Non-Cascading, Cycle-Safe Hash Protocol**:
-  - Updating only a Reference Hash inside caller `B` does **not** mutate `B`'s own `ScopeHash`, preventing pointless hash cascades across `A -> B -> C`.
-  - Exclusive nested boundaries (`<<@scope:child>>`) prevent leaf edits from needlessly invalidating parent module/class wrappers, while detecting structural additions/renames.
-  - Mutual recursion (`A <-> B`) converges cleanly and is grouped via Tarjan Strongly Connected Components (SCC).
-- **Rich Query & Visualization Interfaces**:
-  - `mela context` provides token-budgeted (`--tokens <N>`) top-down and reverse-impact (`--reverse`) architectural context for AI agents.
-  - `mela graph` exports terminal trees, JSON, Mermaid, Graphviz DOT, and a **zero-dependency interactive HTML Explorer** (`mela graph -o graph.html`).
-- **Configurable Natural Language**:
-  - Defaults to English (`en`), with natural language configurable per project (e.g., `mela init --lang zh-CN` or `[intent] language = "..."` in `.mela/config.toml`).
+It pairs **concise, comment-embedded design intent (`Intent`)** with **deterministic, non-cascading local hashes (`ScopeHash`)** so AI agents and engineers can navigate unfamiliar codebases surgically, verify cross-module contract changes without silent breakage, and adopt governance incrementally on existing repositories—with zero compilers, zero background daemons, and zero comment bloat.
 
 ---
 
-## Installation & Build
+## Why Meta-lang? (Empirical Benchmark Highlights)
+
+Evaluated across **29 controlled A/B runs** on [`encode/httpx`](https://github.com/encode/httpx) (`H1`–`H4`) and [`SWE-bench Pro V2`](https://github.com/scaleapi/SWE-bench_Pro-os) (`navidrome`, `flipt`, and 35k-file `ansible`) across `Hydrogen` and `Carbon` models (full report & raw telemetry in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and [`benchmarks/`](benchmarks/)):
+
+| Benchmark / Scenario | Key Verified Result (`mela` vs. unassisted `nomela`) |
+|---|---|
+| **SWE-bench Pro V2 (`Carbon`, 3 repos)** | **100% official test pass**, **-35.5% cached context tokens (`-10.57M` tokens)**, **-631s faster wall-clock time**, and earlier first edit in **3/3 repos** (including **`218 -> 116` steps [-46.8%]** on 35k-file `ansible` and **-30.9% fresh input / -34.8% time** on `navidrome`). |
+| **`httpx` Breaking Internal Contract (`H3`, `Carbon`)** | **-29.4% fresh input tokens**, **-39.1% cached tokens**, **-48.8% wall-clock time (`253.7s -> 130.0s`)**, **`0` `rg` calls**, and 100% caller verification via `@ref`. |
+| **`httpx` Sync/Async Refactoring (`H4`, `Carbon`)** | **-24.3% fresh input tokens**, **-47.8% cached tokens**, **-33.3% `read_file` calls**, `122/122` `pytest` pass + `mela check --strict` zero warnings. |
+| **`httpx` Cold-Start Comprehension (`H1`)** | `Hydrogen`: **-42.9% `read_file` calls (`21 -> 12`)**, **`0` path errors** (vs. `8`), **2.4x exact `file:line` citations (`68` vs. `28`)**. `Carbon`: **-31.6% thinking tokens**, **-13.9% total tokens**. |
+
+---
+
+## Architecture & Core Design
+
+```mermaid
+flowchart LR
+  subgraph Specs["High-Level Specs (Markdown)"]
+    S["DESIGN.md\n@scope.begin spec.auth"]
+  end
+  subgraph Code["Source Files (Rust / Python / Go / TS / JS / Any)"]
+    B["Leaf Scope (auth.verify)\n@hash sha256:2aeca1..."]
+    A["Caller Scope (api.profile)\n@ref default auth.verify sha256:2aeca1..."]
+  end
+  subgraph Engine["Zero-Daemon CLI (mela / melao)"]
+    H["mela hash --write\n(Updates Scope @hash ONLY)"]
+    C["mela check / context / search / graph\n(Flags stale @ref + emits line N: snippets)"]
+  end
+  A -. "@implements" .-> S
+  B -. "@implements" .-> S
+  A == "@ref (AI-verified)" ==> B
+  H --> B
+  H --> A
+  C --> Code
+```
+
+### Key Properties
+
+1. **Minimalist Comments, Zero Version Clutter**: Source comments carry **only** concise `Intent` (1–3 short lines of non-obvious *why*/invariants) and `@scope` / `@hash` / `@ref` directives (`@ref default <target> <hash>` when self-evident). **Version numbers never appear in source comments.**
+2. **Three-Axis Decoupled Versioning (Inside `.mela/config.toml`)**:
+   - `cli = "0.1.0"` (Software binary version)
+   - `annotation_spec = "0.1"` ([`docs/ANNOTATION_SPEC.md`](docs/ANNOTATION_SPEC.md) — pins comment syntax & `ScopeHash` normalization so CLI upgrades never invalidate existing hashes)
+   - `data_spec = "0.1"` ([`docs/DATA_SPEC.md`](docs/DATA_SPEC.md) — pins `.mela/` config, cache, and `--format json` schemas)
+3. **Strict Authority Split (`Tool` vs. `AI`)**:
+   - `mela hash --write` deterministically computes and writes **Scope `@hash`** declarations.
+   - **Reference Hashes** (`@ref` / `@implements`) are **never** silently rewritten by `mela`—authors/agents update them explicitly after verifying upstream changes.
+4. **Cascade-Free & Cycle-Safe**:
+   - Updating only a Reference Hash inside caller `B` **never** changes `B`'s own `ScopeHash`, preventing `A -> B -> C` hash cascades and allowing mutual recursion (`A <-> B`, grouped via Tarjan SCCs) to converge in one pass.
+5. **Dual Binaries (`mela` & `melao`)**:
+   - `mela`: Universal comment scanner + **Tree-sitter** AST adapters (`rust`, `python`, `go`, `typescript`, `javascript`) + Markdown specs + lockfile verification (`Cargo.lock`, `pyproject.toml`, `go.mod`, `package.json`).
+   - `melao`: Pure language-agnostic `--zero` preset working across **any** language with `#`, `//`, `--`, `/* ... */`, or `<!-- ... -->` comments.
+
+---
+
+## Installation
 
 ```bash
 cargo build --release
-# Binaries:
+# Produces:
 #   target/release/mela
 #   target/release/melao
-```
 
-Or install locally via Cargo:
-
-```bash
+# Or install into ~/.cargo/bin:
 cargo install --path .
 ```
 
@@ -45,110 +80,90 @@ cargo install --path .
 
 ## Quick Start
 
-### 1. Initialize a Project
+### A. Greenfield Project (`0 -> 1`)
 
 ```bash
-mela init                     # Default: English prompt + auto language adapters
-mela init --lang zh-CN        # Optional: Chinese prompt & Intent language
-melao init                    # Language-agnostic zero mode
+mela init                     # Generates .mela/config.toml, .mela/prompt.md, .mela/bootstrap.md
+mela prompt                   # Print steady-state AI collaboration prompt
 ```
 
-This creates `.mela/config.toml` and `.mela/prompt.md`. Print the active AI prompt anytime with:
+Minimal annotation example:
 
-```bash
-mela prompt
-```
-
-### 2. Annotate Specs, Scopes, and References
-
-**High-level Spec (`DESIGN.md`)**:
-```markdown
-<!-- @scope.begin spec.auth kind=spec -->
-<!-- @hash sha256:9b28d374e1475558 -->
-## Authentication Contract
-Every private endpoint must verify HMAC-SHA256 JWT signatures and `exp` claims before touching storage.
-<!-- @scope.end spec.auth -->
-```
-
-**Implementation (`src/auth.py`)**:
 ```python
 # @scope auth.verify_token
 # @hash sha256:2aeca1a670dee1ca
 # @implements spec.auth sha256:9b28d374e1475558
-# Validate bearer token signature and expiration before returning subject claims.
+# @ref default pyjwt@2.9.0
+# Verify bearer token HMAC-SHA256 signature and `exp` claim before returning subject ID.
 def verify_token(token: str, secret: str) -> str:
-    # @ref default pyjwt@2.9.0
     claims = jwt.decode(token, secret, algorithms=["HS256"])
     return claims["sub"]
-```
 
-**Caller (`src/api.py`)**:
-```python
-# @scope api.get_my_profile
+# @scope api.get_profile
 # @hash sha256:e743a539c18f2caf
-# Authenticate request token and return the caller's profile record.
-def get_my_profile(token: str, secret: str, data_dir: Path) -> dict:
-    # @ref auth.verify_token sha256:2aeca1a670dee1ca
-    # Enforce spec.auth requirement before accessing private user storage.
+# @ref auth.verify_token sha256:2aeca1a670dee1ca : Enforce auth contract prior to storage read
+# @ref default storage.load_profile sha256:12a86e4e16d5e778
+# Return caller's profile record from backing store.
+def get_profile(token: str, secret: str) -> dict:
     user_id = verify_token(token, secret)
-
-    # @ref default storage.load_profile sha256:12a86e4e16d5e778
-    return load_profile(data_dir, user_id)
+    return load_profile(user_id)
 ```
 
-### 3. Compute Scope Hashes & Validate
+### B. Existing (Brownfield) Repository (`non-mela -> mela`)
+
+Adopt `mela` selectively on core modules while ignoring tests, docs, or legacy directories:
 
 ```bash
-# Compute and write Scope @hash fields in-place (never touches Reference hashes)
+mela init --ignore tests/ --ignore docs/ --ignore vendor/
+mela status --untracked       # Discover candidate public AST symbols in leaf-first order
+mela prompt --bootstrap       # Print step-by-step incremental onboarding prompt
+```
+
+Single-file and single-symbol exemptions are also supported via `@scope.ignore-file` and `@scope.ignore`.
+
+---
+
+## Everyday CLI Workflow & Visualization
+
+`meta-lang` is **self-hosted** (governed by [`DESIGN.md`](DESIGN.md) and `.mela/`). Try running `mela` directly on this repository:
+
+```bash
+# 1. Governance health, spec versions, and sync summary
+mela status
+
+# 2. Compact token-budgeted architecture overview & reverse impact query
+mela context
+mela context core.hash --reverse
+
+# 3. Surgical regex / OR-alternation search across Scopes & untracked AST symbols
+mela search "ScopeHash|validate_project"
+
+# 4. Update Scope @hash declarations and inspect exact `line N:` stale @ref callers
 mela hash --write
+mela check --strict
 
-# Validate all Scopes, Intents, Reference hashes, AST calls, and external dep versions
-mela check
-mela check --format json
-```
-
-### 4. Query Context & Explore Architecture
-
-```bash
-# Inspect a single Scope's Intent, hashes, callers, and callees
-mela inspect auth.verify_token
-
-# Bird's-eye top-down context for AI onboarding (with optional token budget)
-mela context --depth 2 --tokens 2000
-
-# Reverse impact analysis (who calls or depends on this Scope, up to higher-level Specs)
-mela context auth.verify_token --reverse
-
-# Render terminal, Mermaid, JSON, or interactive HTML dependency & design graphs
-mela graph --depth 4
-mela graph -o architecture.html
-```
-
-Try these commands directly on the bundled example project:
-
-```bash
-cargo run --bin mela -- --root examples/auth_service check
-cargo run --bin mela -- --root examples/auth_service context --depth 2
-cargo run --bin mela -- --root examples/auth_service graph -o /tmp/auth_graph.html
+# 5. Export architecture graphs for native ecosystem renderers
+mela graph                                    # Styled terminal tree
+mela graph --format mermaid -o arch.mmd       # Clustered Mermaid flowchart (GitHub / Gitea / IDE / Obsidian)
+mela graph --format dot -o arch.dot           # Graphviz DOT (`dot -Tsvg arch.dot -o arch.svg`)
+mela graph -o ARCHITECTURE.md                 # Full Markdown Architecture Atlas (Mermaid + tables + alerts)
+mela graph --format json -o arch.json         # Machine-readable JSON for Cytoscape / custom tooling
 ```
 
 ---
 
-## Project Structure
+## Documentation & Repository Guide
 
-- [docs/SPEC.md](docs/SPEC.md) — Complete Meta-lang design & hash normalization specification
-- [prompts/](prompts/) — Built-in reusable AI workflow prompt templates (`default_en.md`, `default_zh.md`)
-- [examples/auth_service/](examples/auth_service/) — Complete Spec-to-Code showcase project
-- `src/`
-  - `scanner.rs` — Universal multi-comment directive scanner
-  - `adapter/` — `zero` language-agnostic mode + Tree-sitter AST adapters (`rust`, `python`, `go`, `ts`/`js`)
-  - `hash.rs` — Deterministic `Normalize` + `ScopeHash` engine & bottom-up in-place writer
-  - `external.rs` — Lockfile & manifest version verifier (`Cargo.lock`/`Cargo.toml`, `pyproject.toml`/`requirements.txt`, `package.json`, `go.mod`)
-  - `index.rs` — Unified project indexer & hierarchy resolver (`Contains`, `Implements`, `Depends`)
-  - `validator.rs` — Deterministic rule & hash consistency checker
-  - `graph.rs` — Tarjan SCC cycle detector, bidirectional navigator, and token-budgeted context builder
-  - `render/` — Terminal text, JSON, Mermaid, Graphviz DOT, and interactive HTML explorer
+- [`DESIGN.md`](DESIGN.md) — Self-hosted high-level architecture & hash invariants of `meta-lang`
+- [`docs/ANNOTATION_SPEC.md`](docs/ANNOTATION_SPEC.md) — **Annotation & Hash Specification (`v0.1`)**
+- [`docs/DATA_SPEC.md`](docs/DATA_SPEC.md) — **`.mela/` Workspace Data & Version Decoupling Specification (`v0.1`)**
+- [`docs/SPEC.md`](docs/SPEC.md) — End-to-end system design reference
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — Empirical `httpx` & `SWE-bench Pro V2` A/B benchmark study
+- [`benchmarks/`](benchmarks/) — Reproducible verification harnesses and raw JSON telemetry
+- [`examples/auth_service/`](examples/auth_service/) — Self-contained Spec-to-Code example project
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Collaborator guide, crate map, and pre-PR checklist
+- [`CHANGELOG.md`](CHANGELOG.md) — Release history (`v0.1.0`)
 
 ## License
 
-[Apache-2.0](LICENSE)
+Licensed under the [Apache License, Version 2.0](LICENSE).

@@ -1,3 +1,16 @@
+// @scope.file cli.dispatch
+// @hash sha256:ec3285437521aa1f
+// @implements spec.architecture sha256:3a03da38dcefa943
+// @implements spec.brownfield sha256:44849078acd64d96
+// @ref default core.config sha256:878dc45e40321814
+// @ref default core.index sha256:de734949f7b34011
+// @ref default core.hash sha256:82f629547c921cc9
+// @ref default core.validator sha256:0780a3871ea9deee
+// @ref default core.graph sha256:64f834e8ab34245b
+// @ref default core.prompt sha256:2ef3117dc9457feb
+// @ref default render.dispatch sha256:7b979e602e73e21f
+// CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`).
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -18,18 +31,18 @@ use crate::prompt::{
     BOOTSTRAP_FILE, load_or_render_prompt, render_bootstrap_prompt, render_prompt,
 };
 use crate::render::{
-    html::format_html,
-    mermaid::{format_dot, format_mermaid},
+    mermaid::{format_dot, format_markdown_atlas, format_mermaid},
     text::{
         Painter, format_check_report_styled, format_context_styled, format_graph_text_styled,
         format_inspect_styled,
     },
 };
 use crate::validator::validate_project;
+use crate::{CLI_VERSION, LONG_VERSION};
 
 #[derive(Debug, Parser)]
 #[command(
-    version,
+    version = LONG_VERSION,
     about = "AI-native, language-agnostic code intent and dependency tracking CLI"
 )]
 pub struct Cli {
@@ -198,7 +211,7 @@ pub enum Commands {
         format: ContextFormat,
     },
 
-    /// Generate architecture & dependency graphs (text, json, mermaid, dot, or interactive html)
+    /// Generate architecture & dependency graphs (text, json, mermaid, dot, or markdown atlas)
     Graph {
         /// Focus on a specific Scope subgraph
         #[arg(long)]
@@ -212,7 +225,7 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = GraphDirectionArg::Down)]
         direction: GraphDirectionArg,
 
-        /// Output format (auto-detects `html` if `--output` ends in `.html`)
+        /// Output format (auto-detected from `--output` extension `.json`, `.mmd`, `.dot`, `.md`)
         #[arg(long, value_enum)]
         format: Option<GraphFormat>,
 
@@ -248,7 +261,7 @@ pub enum GraphFormat {
     Json,
     Mermaid,
     Dot,
-    Html,
+    Markdown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -475,10 +488,10 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             let resolved_fmt = format.unwrap_or_else(|| {
                 if let Some(out_path) = &output {
                     match out_path.extension().and_then(|s| s.to_str()) {
-                        Some("html" | "htm") => GraphFormat::Html,
                         Some("json") => GraphFormat::Json,
                         Some("mmd" | "mermaid") => GraphFormat::Mermaid,
                         Some("dot" | "gv") => GraphFormat::Dot,
+                        Some("md" | "markdown") => GraphFormat::Markdown,
                         _ => GraphFormat::Text,
                     }
                 } else {
@@ -497,7 +510,7 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                 GraphFormat::Json => serde_json::to_string_pretty(&graph)? + "\n",
                 GraphFormat::Mermaid => format_mermaid(&graph),
                 GraphFormat::Dot => format_dot(&graph),
-                GraphFormat::Html => format_html(&graph)?,
+                GraphFormat::Markdown => format_markdown_atlas(&graph),
             };
 
             if let Some(out_path) = output {
@@ -524,7 +537,11 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
 }
 
 fn resolve_root(explicit_root: Option<PathBuf>, cwd: &Path) -> PathBuf {
-    explicit_root.unwrap_or_else(|| MelaConfig::find_project_root(cwd))
+    match explicit_root {
+        Some(p) if p.is_absolute() => p,
+        Some(p) => cwd.join(p),
+        None => MelaConfig::find_project_root(cwd),
+    }
 }
 
 struct InitArgs<'a> {
@@ -635,6 +652,9 @@ struct UntrackedSymbolItem {
 
 #[derive(Serialize)]
 struct StatusReport {
+    cli_version: String,
+    annotation_spec: String,
+    data_spec: String,
     project_name: String,
     mode: String,
     language: String,
@@ -736,6 +756,9 @@ fn cmd_status(
     }
 
     let report = StatusReport {
+        cli_version: CLI_VERSION.to_string(),
+        annotation_spec: cfg.versions.annotation_spec.clone(),
+        data_spec: cfg.versions.data_spec.clone(),
         project_name: cfg.project.name.clone(),
         mode: format!("{:?}", cfg.language.mode).to_lowercase(),
         language: cfg.intent.language.clone(),
@@ -773,6 +796,10 @@ fn cmd_status(
                 report.mode,
                 report.language,
                 health
+            );
+            println!(
+                "Versions:   cli v{} | annotation-spec v{} | .mela data-spec v{}",
+                report.cli_version, report.annotation_spec, report.data_spec
             );
             println!(
                 "Files:      {} scanned, {} with Scopes, {} ignored via @scope.ignore-file",

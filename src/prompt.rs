@@ -1,3 +1,8 @@
+// @scope.file core.prompt
+// @hash sha256:2ef3117dc9457feb
+// @implements spec.brownfield sha256:44849078acd64d96
+// Renders localized (`en`/`zh`) workflow prompts (`mela prompt` and `--bootstrap`).
+
 use std::fs;
 use std::path::Path;
 

@@ -1,3 +1,15 @@
+// @scope.file core.index
+// @hash sha256:de734949f7b34011
+// @implements spec.architecture sha256:3a03da38dcefa943
+// @implements spec.brownfield sha256:44849078acd64d96
+// @ref default core.config sha256:878dc45e40321814
+// @ref default core.model sha256:d87ebfec75cd5120
+// @ref default core.scanner sha256:a44fbb7b3a090e3e
+// @ref default core.hash sha256:82f629547c921cc9
+// @ref default core.external sha256:a7e6c2f61660cea8
+// @ref default adapter.dispatch sha256:56280bd3dcfe8284
+// Pruned filesystem walker, Scope/Reference graph builder, and `.mela/cache.json` serializer.
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +28,7 @@ use crate::model::{
     Severity, hashes_match,
 };
 use crate::scanner::scan_file_with_options;
+use crate::{ANNOTATION_SPEC_VERSION, CLI_VERSION, DATA_SPEC_VERSION};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectIndex {
@@ -339,6 +352,9 @@ impl ProjectIndex {
         if mela_dir.is_dir() {
             let cache_path = mela_dir.join(CACHE_FILE);
             let json = serde_json::to_string_pretty(&CacheSummary {
+                data_spec: DATA_SPEC_VERSION,
+                annotation_spec: ANNOTATION_SPEC_VERSION,
+                cli_version: CLI_VERSION,
                 scanned_files: self.scanned_files,
                 scopes: &self.scopes,
                 references: &self.references,
@@ -352,6 +368,9 @@ impl ProjectIndex {
 
 #[derive(Serialize)]
 struct CacheSummary<'a> {
+    data_spec: &'static str,
+    annotation_spec: &'static str,
+    cli_version: &'static str,
     scanned_files: usize,
     scopes: &'a BTreeMap<String, Scope>,
     references: &'a [Reference],
@@ -455,19 +474,28 @@ fn collect_files(
         let dir_pruner = exclude_dirs.clone();
         let mut wb = WalkBuilder::new(&target);
         wb.hidden(false)
+            .parents(false)
             .git_ignore(true)
             .git_exclude(true)
-            .add_custom_ignore_filename(".melaignore")
-            .filter_entry(move |entry| {
-                let p = entry.path();
-                if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                    let rel = to_rel_slash_path(&root_buf, p);
-                    if rel == ".git" || rel == ".mela" || dir_pruner.is_match(&rel) {
-                        return false;
-                    }
+            .add_custom_ignore_filename(".melaignore");
+        let root_melaignore = root.join(".melaignore");
+        if root_melaignore.is_file() {
+            let _ = wb.add_ignore(root_melaignore);
+        }
+        let root_gitignore = root.join(".gitignore");
+        if root_gitignore.is_file() {
+            let _ = wb.add_ignore(root_gitignore);
+        }
+        wb.filter_entry(move |entry| {
+            let p = entry.path();
+            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                let rel = to_rel_slash_path(&root_buf, p);
+                if rel == ".git" || rel == ".mela" || dir_pruner.is_match(&rel) {
+                    return false;
                 }
-                true
-            });
+            }
+            true
+        });
         for entry in wb.build().flatten() {
             let p = entry.path();
             if !p.is_file() {

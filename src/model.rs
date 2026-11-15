@@ -1,3 +1,8 @@
+// @scope.file core.model
+// @hash sha256:d87ebfec75cd5120
+// @implements spec.architecture sha256:3a03da38dcefa943
+// Shared domain types (`Scope`, `Reference`, `GraphEdge`, `Diagnostic`, `Span`).
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +187,7 @@ pub enum DiagnosticCode {
     UnresolvedCall,
     ExternalDepMismatch,
     ExternalDepUnverified,
+    UnsupportedSpecVersion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

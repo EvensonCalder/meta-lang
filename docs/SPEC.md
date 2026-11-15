@@ -132,6 +132,30 @@ All private endpoints must validate bearer tokens prior to reading user storage.
    payload = jwt.decode(token, key, algorithms=["HS256"])
    ```
 
+5. **Grouped Header References & Single-Line `: <reason>` Rationale**:
+   Multiple dependencies within a function or method may be declared concisely in its Scope header block using optional `: <reason>` inline Intent:
+   ```python
+   # @scope api.get_my_profile
+   # @hash sha256:e743a539c18f2caf
+   # @ref auth.verify_token sha256:a1b2c3d4e5f60718 : Authenticate token before reading storage
+   # @ref default storage.load_profile sha256:12a86e4e16d5e778
+   # Return the authenticated caller's profile record.
+   def get_my_profile(token: str, data_dir: Path) -> dict:
+       user_id = verify_token(token)
+       return load_profile(data_dir, user_id)
+   ```
+
+### 4.4 Selective & Brownfield Onboarding (`non-mela -> mela`)
+
+Existing repositories do **not** need 100% upfront annotation to adopt Meta-lang:
+
+- **Path & Directory Exclusion**: Ignore legacy, generated, or test trees via `mela init --ignore "tests/**"`, `.mela/config.toml` (`include` / `exclude`), or a gitignore-style `.melaignore` file at the project root. `mela` prunes excluded directories before walking the filesystem so 35k+ file monorepos index in tens of milliseconds.
+- **In-Source Opt-Out Directives**:
+  - `@scope.ignore-file` (within the first 25 lines of a file) skips `mela` governance for that file.
+  - `@scope.ignore` (immediately above a helper function or type) exempts a trivial symbol even under strict function-scope rules.
+- **Customizable Tag Prefix**: Configure `[annotation] tag_prefix = "@mela."` in `.mela/config.toml` if a codebase already uses `@scope` / `@ref` docstrings for another tool.
+- **AST Literal Masking**: Directives appearing inside fenced Markdown code blocks (` ``` `) or raw/multiline string literals and docstrings are automatically masked by Tree-sitter so examples and templates never trigger false-positive diagnostics.
+
 ---
 
 ## 5. Deterministic Hash Protocol
@@ -150,10 +174,12 @@ All private endpoints must validate bearer tokens prior to reading user storage.
 
 ## 6. CLI Commands
 
-- `mela init`: Initialize `.mela/config.toml` and `.mela/prompt.md` (`--lang <locale>` configures natural language, default `en`).
-- `mela check [--format text|json] [--strict]`: Validate scopes, intents, hashes, references, unreferenced AST calls, and external dependency manifests.
-- `mela hash [<scope>...] [--write] [--format text|json]`: Compute or update Scope hashes in-place (never rewrites Reference hashes) and report affected callers.
+- `mela init [--lang <locale>] [--ignore <glob>...]`: Initialize `.mela/config.toml` and `.mela/prompt.md` (default natural language `en`).
+- `mela status [--untracked] [--all-symbols] [--format text|json]`: Report project health, governed vs. ignored file counts, Scope/Reference sync statistics, and leaf-first brownfield onboarding candidates.
+- `mela check [--format text|json] [--strict]`: Validate scopes, intents, hashes, references, unreferenced AST calls, and external dependency manifests, emitting exact `line N:` source snippets and target 1-line Intent summaries on stale references.
+- `mela search <query>... [--any] [--format text|json]`: Search Scope IDs, file paths, Intents, `@ref` rationales, innermost Scope body lines, and untracked AST symbols using case-insensitive regex / `|` OR-alternation.
+- `mela hash [<scope>...] [--write] [--format text|json]`: Compute or update Scope hashes in-place (never rewrites Reference hashes) and report affected callers with exact `line N:` `@ref` snippets.
 - `mela inspect <scope> [--format text|json]`: Inspect a Scope's metadata, hierarchy, dependencies, and incoming references.
-- `mela context [<scope>] [--depth N] [--reverse] [--tokens N] [--format text|json|markdown]`: Token-budgeted hierarchical context and reverse-impact query for AI agents.
-- `mela graph [--depth N] [--focus <scope>] [--direction both|down|up] [--format text|json|mermaid|dot|html] [-o file]`: Generate dependency and architecture graphs with Tarjan SCC cycle grouping and a zero-dependency interactive HTML explorer.
-- `mela prompt`: Output the active AI workflow prompt for the project.
+- `mela context [<scope>] [--depth N] [--reverse] [--tokens N] [--format text|json|markdown]`: Token-budgeted hierarchical context (default compact `1800`-token overview at root) and reverse-impact query for AI agents.
+- `mela graph [--depth N] [--focus <scope>] [--direction both|down|up] [--format text|json|mermaid|dot|markdown] [-o file]`: Generate dependency and architecture graphs with Tarjan SCC cycle grouping and namespace clustering for terminal, JSON, Mermaid, Graphviz DOT, or Markdown architecture atlases (`-o ARCHITECTURE.md`).
+- `mela prompt [--bootstrap]`: Output the active AI workflow prompt or the brownfield incremental onboarding guide (`--bootstrap`).

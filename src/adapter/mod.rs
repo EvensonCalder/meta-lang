@@ -1,3 +1,12 @@
+// @scope.file adapter.dispatch
+// @hash sha256:56280bd3dcfe8284
+// @implements spec.architecture sha256:3a03da38dcefa943
+// @ref default adapter.treesitter sha256:bebd0612795fb060
+// @ref default adapter.zero sha256:0f4e27a2cddb69f0
+// @ref default core.config sha256:878dc45e40321814
+// @ref default core.model sha256:d87ebfec75cd5120
+// Dispatches file analysis between Tree-sitter language adapters and `zero` mode.
+
 pub mod treesitter;
 pub mod zero;
 

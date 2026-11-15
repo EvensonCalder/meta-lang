@@ -1,6 +1,11 @@
 # Meta-lang (.mela/config.toml)
 # Project configuration for code intent and dependency tracking
 
+[versions]
+annotation_spec = "0.1"
+data_spec = "0.1"
+cli = "0.1.0"
+
 [project]
 name = "auth-service"
 include = []

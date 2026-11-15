@@ -1,0 +1,11 @@
+# Ignore bundled example workspaces, benchmark harnesses, and integration test fixtures
+examples/
+benchmarks/
+tests/
+docs/
+prompts/
+examples/**
+benchmarks/**
+tests/**
+docs/**
+prompts/**

@@ -1,3 +1,9 @@
+// @scope.file core.scanner
+// @hash sha256:a44fbb7b3a090e3e
+// @implements spec.architecture sha256:3a03da38dcefa943
+// @implements spec.brownfield sha256:44849078acd64d96
+// Universal comment-directive scanner with literal/fence masking and custom tag prefixes.
+
 use crate::model::{
     BoundaryStyle, Diagnostic, DiagnosticCode, HashEntry, ImplementsLink, RefStyle, Reference,
     Scope, Severity, Span,

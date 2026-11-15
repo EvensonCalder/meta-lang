@@ -1,3 +1,10 @@
+// @scope.file adapter.treesitter
+// @hash sha256:bebd0612795fb060
+// @implements spec.architecture sha256:3a03da38dcefa943
+// @ref default core.model sha256:d87ebfec75cd5120
+// @ref default core.scanner sha256:a44fbb7b3a090e3e
+// Tree-sitter AST adapter (`rust`/`py`/`go`/`ts`/`js`) for spans, calls, and literal masks.
+
 use tree_sitter::{Node, Parser};
 
 use crate::adapter::AdapterAnalysis;

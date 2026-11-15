@@ -1,3 +1,8 @@
+// @scope.file core.external
+// @hash sha256:a7e6c2f61660cea8
+// @implements spec.architecture sha256:3a03da38dcefa943
+// Parses Cargo, Python, Node, and Go manifests/lockfiles to verify `@ref pkg@ver`.
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;

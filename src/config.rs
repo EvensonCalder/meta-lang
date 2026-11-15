@@ -1,8 +1,15 @@
+// @scope.file core.config
+// @hash sha256:878dc45e40321814
+// @implements spec.brownfield sha256:44849078acd64d96
+// `.mela/config.toml` schema, decoupled `[versions]` metadata, and ancestor root discovery.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+
+use crate::{ANNOTATION_SPEC_VERSION, CLI_VERSION, DATA_SPEC_VERSION};
 
 pub const MELA_DIR: &str = ".mela";
 pub const CONFIG_FILE: &str = "config.toml";
@@ -13,6 +20,7 @@ pub const CACHE_FILE: &str = "cache.json";
 #[serde(default)]
 #[derive(Default)]
 pub struct MelaConfig {
+    pub versions: VersionsConfig,
     pub project: ProjectConfig,
     pub language: LanguageConfig,
     pub scope: ScopeConfig,
@@ -22,6 +30,29 @@ pub struct MelaConfig {
     pub intent: IntentConfig,
     pub graph: GraphConfig,
     pub prompt: PromptConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VersionsConfig {
+    pub annotation_spec: String,
+    pub data_spec: String,
+    pub cli: String,
+}
+
+impl Default for VersionsConfig {
+    fn default() -> Self {
+        Self {
+            annotation_spec: ANNOTATION_SPEC_VERSION.to_string(),
+            data_spec: DATA_SPEC_VERSION.to_string(),
+            cli: CLI_VERSION.to_string(),
+        }
+    }
+}
+
+pub fn is_supported_0_1_spec(ver: &str) -> bool {
+    let trimmed = ver.trim().trim_start_matches('v');
+    trimmed == "0.1" || trimmed.starts_with("0.1.")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

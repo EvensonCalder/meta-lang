@@ -1,0 +1,60 @@
+{
+  "benchmark": "SWE-bench Pro V2 (Open-Source Curated Multi-Language Subset)",
+  "source_repository": "https://github.com/scaleapi/SWE-bench_Pro-os",
+  "tasks_directory": "v2/tasks",
+  "instances": [
+    {
+      "key": "navidrome",
+      "instance_id": "instance_navidrome__navidrome-09ae41a2da66264c60ef307882362d2e2d8d8b89",
+      "upstream_repo": "https://github.com/navidrome/navidrome.git",
+      "base_commit": "13dc34c1b04d1bcd04436cbdf64c4fbfee8c8421",
+      "language": "Go",
+      "domain": "Subsonic API authentication bypass vulnerability across middleware & persistence layers",
+      "mela_onboarding": {
+        "mode": "selective_brownfield",
+        "scanned_files": 460,
+        "scopes": 42,
+        "references": 26,
+        "bootstrap_model": "gemini-4-hydrogen-medium"
+      }
+    },
+    {
+      "key": "flipt",
+      "instance_id": "instance_flipt-io__flipt-0b119520afca1cf25c470ff4288c464d4510b944",
+      "upstream_repo": "https://github.com/flipt-io/flipt.git",
+      "base_commit": "e6a00c3e07977d419f6fc8f8ce40b4679d8f6d2a",
+      "language": "Go",
+      "domain": "Decouple stateless JWT authentication from SQL database initialization across config, gRPC server, and cleanup service",
+      "mela_onboarding": {
+        "mode": "selective_brownfield",
+        "scanned_files": 351,
+        "scopes": 29,
+        "references": 28,
+        "bootstrap_model": "gemini-4-hydrogen-medium"
+      }
+    },
+    {
+      "key": "ansible",
+      "instance_id": "instance_ansible__ansible-42355d181a11b51ebfc56f6f4b3d9c74e01cb13b-v1055803c3a812189a1133297f7f5468579283f86",
+      "upstream_repo": "https://github.com/ansible/ansible.git",
+      "base_commit": "4a9ab0683f3addd38714839ac8b0aa710db0813c",
+      "language": "Python",
+      "domain": "Single-pass `delegate_to` and loop evaluation across `TaskExecutor`, `WorkerProcess`, `Task`, and `VariableManager` (35k-file repository)",
+      "mela_onboarding": {
+        "mode": "selective_brownfield",
+        "include_globs": [
+          "DESIGN.md",
+          "lib/ansible/executor/**/*.py",
+          "lib/ansible/playbook/task.py",
+          "lib/ansible/playbook/delegatable.py",
+          "lib/ansible/playbook/loop_control.py",
+          "lib/ansible/vars/manager.py"
+        ],
+        "scanned_files": 21,
+        "scopes": 35,
+        "references": 35,
+        "bootstrap_model": "gemini-4-hydrogen-medium"
+      }
+    }
+  ]
+}

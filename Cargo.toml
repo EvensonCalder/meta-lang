@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "AI-native, language-agnostic code intent and dependency tracking system (mela / melao)"
 license = "Apache-2.0"
+readme = "README.md"
+repository = "https://git.yakyu.me/evenson/meta-lang"
+keywords = ["ai", "code-intelligence", "architecture", "dependency-graph", "tree-sitter"]
+categories = ["command-line-utilities", "development-tools"]
 default-run = "mela"
 
 [lib]

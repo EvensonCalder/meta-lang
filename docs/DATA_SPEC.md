@@ -1,0 +1,65 @@
+# Meta-lang Workspace Data Specification (`.mela` `v0.1`)
+
+> **Specification Series**: `0.1` (`data_spec = "0.1"` in `.mela/config.toml`)  
+> **Purpose**: Defines the on-disk layout of `.mela/`, `.melaignore`, configuration schema, version declarations, cache format, and machine-readable CLI JSON outputs.
+
+---
+
+## 1. Three-Axis Version Decoupling
+
+All version declarations live inside `.mela/config.toml` under `[versions]` (and are echoed in `.mela/cache.json` and `mela status`—**never** inside source-code comments):
+
+```toml
+[versions]
+annotation_spec = "0.1"
+data_spec = "0.1"
+cli = "0.1.0"
+```
+
+| Axis | Field / Source | Current Series | Compatibility & Upgrade Semantics |
+|---|---|---|---|
+| **Software Version** | `mela --version` / `versions.cli` | `0.1.x` (`0.1.0`) | Tracks CLI binary releases (performance, UX, new Tree-sitter grammars, bugfixes). Upgrading `mela` does **not** invalidate existing comments or `.mela/` files. |
+| **Annotation Spec** | `versions.annotation_spec` | `0.1` | Pins directive syntax and `Normalize(ScopeContent)` hash rules ([`ANNOTATION_SPEC.md`](ANNOTATION_SPEC.md)). Guarantees deterministic `ScopeHash` values across CLI updates. |
+| **Workspace Data Spec** | `versions.data_spec` | `0.1` | Pins `.mela/config.toml`, `.mela/cache.json`, and `--format json` schemas. Missing `[versions]` tables default to `0.1` for backward compatibility; unsupported major/minor versions raise `UNSUPPORTED_SPEC_VERSION`. |
+
+---
+
+## 2. Directory & File Layout
+
+```text
+<project-root>/
+├── .melaignore            # Optional gitignore-style path/directory exclusions (tracked in VCS)
+└── .mela/
+    ├── config.toml        # Normative project & rule configuration (tracked in VCS)
+    ├── prompt.md          # Steady-state AI workflow prompt (tracked in VCS)
+    ├── bootstrap.md       # Incremental brownfield onboarding prompt (tracked in VCS)
+    └── cache.json         # Ephemeral derived index snapshot (gitignored)
+```
+
+---
+
+## 3. `.mela/config.toml` Schema (`data_spec = "0.1"`)
+
+| Section | Key Fields | Default | Description |
+|---|---|---|---|
+| `[versions]` | `annotation_spec`, `data_spec`, `cli` | `"0.1"`, `"0.1"`, `"0.1.0"` | Decoupled specification and initializing CLI versions |
+| `[project]` | `name`, `include`, `exclude` | repo dir name | Glob filters with directory walk-time pruning |
+| `[language]` | `mode` (`"auto"` \| `"zero"`), `adapters` | `"auto"` | Enables Tree-sitter AST adapters or pure comment `zero` mode |
+| `[scope]` | `require_fn_scope` (`"none"` \| `"public"` \| `"all"`), `hierarchy_by_id`, `nested_boundary` | `"none"`, `true`, `"exclusive"` | Function coverage policy, dot-ID hierarchy inference, and child stubbing |
+| `[annotation]` | `tag_prefix`, `allow_header_scope`, `allow_default_ref` | `"@"`, `true`, `true` | Custom prefix (e.g. `"@mela."`) and shorthand toggles |
+| `[hash]` | `algorithm`, `hex_length` | `"sha256"`, `16` | Hash truncation length (`8..=64` hex chars) |
+| `[validation]` | `check_calls`, `check_external_deps`, `unreferenced_call_severity`, `ignore_calls` | `true`, `true`, `"error"` | AST call checking and manifest verification policies |
+| `[intent]` | `language`, `require_non_empty`, `max_lines`, `required_sections` | `"en"`, `true`, `60`, `[]` | Natural language (`en`, `zh-CN`, etc.) and conciseness limits |
+| `[graph]` | `default_depth`, `detect_scc` | `3`, `true` | Traversal depth and Tarjan SCC cycle grouping |
+| `[prompt]` | `file`, `focus_areas`, `extra_rules` | `".mela/prompt.md"` | Custom project rules injected into `mela prompt` |
+
+---
+
+## 4. `.mela/cache.json` & JSON CLI Contracts (`data_spec = "0.1"`)
+
+- **`.mela/cache.json`**: Written automatically when `.mela/` exists; contains `data_spec`, `annotation_spec`, `cli_version`, `scanned_files`, `scopes`, `references`, and `edges`. Always safe to delete and regenerate.
+- **Machine-Readable CLI Subcommands (`--format json`)**:
+  - `mela status --format json`: Emits `cli_version`, `annotation_spec`, `data_spec`, Scope/Reference sync counts, and untracked symbol candidates.
+  - `mela check --format json`: Emits `root`, `valid`, `diagnostics` (`severity`, `code`, `message`, `file`, `line`, `scope_id`, `hint`), and `snippets` (`"file:line" -> raw_source_line`).
+  - `mela hash [--write] --format json`: Emits `root`, `updated_count`, and per-Scope `computed_hash` + `stale_callers` (`caller`, `location`, `declared_version`, `source_line`).
+  - `mela search <q> --format json`, `mela inspect <s> --format json`, `mela context --format json`, `mela graph --format json`: Emit structured `Scope`, `GraphNode`, `GraphEdge`, and `SccGroup` records.

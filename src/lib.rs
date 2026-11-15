@@ -1,3 +1,8 @@
+// @scope.file core.lib
+// @hash sha256:f6d85a1913541a7f
+// @implements spec.architecture sha256:3a03da38dcefa943
+// Crate root and decoupled software, annotation-spec, and `.mela` data-spec version constants.
+
 pub mod adapter;
 pub mod cli;
 pub mod config;
@@ -11,6 +16,14 @@ pub mod render;
 pub mod scanner;
 pub mod validator;
 
+pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const ANNOTATION_SPEC_VERSION: &str = "0.1";
+pub const DATA_SPEC_VERSION: &str = "0.1";
+pub const LONG_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (annotation-spec 0.1, data-spec 0.1)"
+);
+
 pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    CLI_VERSION
 }
