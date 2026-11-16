@@ -1,5 +1,5 @@
 // @scope.file cli.dispatch
-// @hash sha256:4b169c29b2e2e2a2
+// @hash sha256:5517f1576317981a
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
@@ -11,7 +11,8 @@
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // @ref default render.mermaid sha256:667afb4c4ec4e6ae
 // @ref default render.text sha256:b93b4ae7342b9c97
-// CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`).
+// @ref default core.strip sha256:5f40fa5a0c0fadc7
+// CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`, `strip`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -42,6 +43,7 @@ use crate::render::{
         format_inspect_styled,
     },
 };
+use crate::strip::{StripOptions, strip_workspace};
 use crate::validator::{CheckReport, validate_project};
 use crate::{CLI_VERSION, LONG_VERSION};
 
@@ -290,6 +292,33 @@ pub enum Commands {
         /// Regenerate the prompt file from `.mela/config.toml` instead of printing it (use instead of shell redirection)
         #[arg(long)]
         write: bool,
+    },
+
+    /// Export a clean copy of the project with all Meta-lang directives stripped (preserving ordinary comments)
+    Strip {
+        /// Target output directory (positional or via `-o`/`--output`)
+        #[arg(value_name = "OUTPUT_DIR")]
+        target_dir: Option<PathBuf>,
+
+        /// Target output directory
+        #[arg(short, long, value_name = "OUTPUT_DIR")]
+        output: Option<PathBuf>,
+
+        /// Allow writing into an existing non-empty output directory
+        #[arg(long)]
+        force: bool,
+
+        /// Also strip Meta-lang directives inside `.melaignore`-ignored files
+        #[arg(long)]
+        all_files: bool,
+
+        /// Copy files ignored by `.gitignore` as well (`.git/`, `.mela/`, and `.melaignore` are always omitted)
+        #[arg(long)]
+        no_gitignore: bool,
+
+        /// Output format (`text` or `json`)
+        #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
+        format: BasicFormat,
     },
 }
 
@@ -658,6 +687,64 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             }
             let prompt = load_or_render_prompt(&root, &cfg, bin_name, bootstrap)?;
             out!("{prompt}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Strip {
+            target_dir,
+            output,
+            force,
+            all_files,
+            no_gitignore,
+            format,
+        } => {
+            let chosen = match (target_dir, output) {
+                (Some(a), Some(b)) if a != b => {
+                    bail!(
+                        "conflicting output directories `{}` and `{}` (specify positional `<OUTPUT_DIR>` or `-o <OUTPUT_DIR>`, not both)",
+                        a.display(),
+                        b.display()
+                    );
+                }
+                (Some(a), _) => a,
+                (None, Some(b)) => b,
+                (None, None) => {
+                    bail!(
+                        "missing output directory (usage: `{bin_name} strip -o <OUTPUT_DIR>` or `{bin_name} strip <OUTPUT_DIR>`)"
+                    );
+                }
+            };
+            let abs_out = if chosen.is_absolute() {
+                chosen
+            } else {
+                cwd.join(chosen)
+            };
+            let root = resolve_root(cli.root, &cwd)?;
+            let cfg = MelaConfig::load_from_root(&root, force_zero)?;
+            let summary = strip_workspace(
+                &root,
+                &abs_out,
+                &cfg,
+                StripOptions {
+                    force,
+                    all_files,
+                    no_gitignore,
+                },
+            )?;
+            match format {
+                BasicFormat::Text => {
+                    outln!(
+                        "{} Exported {} file(s) to {} ({} file(s) stripped, {} Meta-lang directive(s) removed; ordinary comments preserved).",
+                        painter.green("OK:"),
+                        summary.copied_files,
+                        summary.output_dir,
+                        summary.stripped_files,
+                        summary.removed_directives
+                    );
+                }
+                BasicFormat::Json => {
+                    outln!("{}", serde_json::to_string_pretty(&summary)?);
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
     }

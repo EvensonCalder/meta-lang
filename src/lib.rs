@@ -1,5 +1,5 @@
 // @scope.file core.lib
-// @hash sha256:f6d85a1913541a7f
+// @hash sha256:c2221b3ed80b60a8
 // @implements spec.architecture sha256:3a03da38dcefa943
 // Crate root and decoupled software, annotation-spec, and `.mela` data-spec version constants.
 
@@ -14,6 +14,7 @@ pub mod model;
 pub mod prompt;
 pub mod render;
 pub mod scanner;
+pub mod strip;
 pub mod validator;
 
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");

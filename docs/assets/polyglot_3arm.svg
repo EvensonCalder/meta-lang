@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 500" width="920" height="500" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 510" width="920" height="510" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#f8fafc"/>
@@ -6,118 +6,120 @@
     </linearGradient>
   </defs>
 
-  <rect width="920" height="500" rx="14" fill="url(#bg)" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect width="920" height="510" rx="14" fill="url(#bg)" stroke="#cbd5e1" stroke-width="1.5"/>
 
-  <!-- Header (full width, zero right-side overlap) -->
-  <text x="28" y="34" font-size="18" font-weight="700" fill="#0f172a">Steady-State Evaluation: With vs. Without Meta-lang &amp; melao vs. mela</text>
-  <text x="28" y="54" font-size="12" fill="#475569">Trace-exact prefix-cache split (Ideal Fresh / Cache) + Huber-standardized per-model latency across 90 runs</text>
+  <!-- Header -->
+  <text x="28" y="34" font-size="18" font-weight="700" fill="#0f172a">Steady-State Aggregate Evaluation: Repo Scale vs. Human Review Guarantees</text>
+  <text x="28" y="54" font-size="12" fill="#475569">100% unfiltered dataset aggregates across all 90 runs (zero cherry-picking) · Trace-exact tokens &amp; standardized time (T_std)</text>
 
   <!-- Dedicated Legend Bar -->
   <rect x="28" y="66" width="864" height="28" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
   <rect x="44" y="74" width="12" height="12" rx="3" fill="#94a3b8"/>
   <text x="62" y="84" font-size="11.5" font-weight="600" fill="#334155">Without Meta-lang (nomela)</text>
-  <rect x="256" y="74" width="12" height="12" rx="3" fill="#6366f1"/>
-  <text x="274" y="84" font-size="11.5" font-weight="600" fill="#4338ca">melao (pure-Rust zero-AST)</text>
-  <rect x="478" y="74" width="12" height="12" rx="3" fill="#0d9488"/>
-  <text x="496" y="84" font-size="11.5" font-weight="600" fill="#0f766e">mela (single-pass Tree-sitter)</text>
-  <text x="708" y="84" font-size="11" fill="#64748b">Lower bars = fewer tokens / faster</text>
+  <rect x="260" y="74" width="12" height="12" rx="3" fill="#6366f1"/>
+  <text x="278" y="84" font-size="11.5" font-weight="600" fill="#4338ca">melao (pure-Rust zero-AST)</text>
+  <rect x="484" y="74" width="12" height="12" rx="3" fill="#0d9488"/>
+  <text x="502" y="84" font-size="11.5" font-weight="600" fill="#0f766e">mela (single-pass Tree-sitter)</text>
+  <text x="716" y="84" font-size="11" fill="#64748b">Normalized to nomela = 100%</text>
 
-  <!-- Left Card: Standardized Context & Latency Contrasts -->
-  <rect x="28" y="106" width="464" height="372" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
-  <text x="44" y="130" font-size="13.5" font-weight="700" fill="#0f172a">1. Trace-Exact Context &amp; Standardized Time (T_std)</text>
-  <text x="44" y="147" font-size="11" fill="#64748b">Normalized to nomela = 100% per task (eliminating replica cache &amp; API speed jitter)</text>
+  <!-- Left Card: Unfiltered Dataset Aggregates -->
+  <rect x="28" y="106" width="474" height="382" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="44" y="130" font-size="13.5" font-weight="700" fill="#0f172a">1. Token Efficiency by Scale (All Runs Summed)</text>
+  <text x="44" y="147" font-size="11" fill="#64748b">Large repos save cold-start tokens; compact ~40-file repos pay modest sync cost</text>
 
-  <!-- Row 1: SWE-bench Pro V2 navidrome (Carbon) Ideal Fresh -->
-  <text x="44" y="175" font-size="11.5" font-weight="600" fill="#1e293b">navidrome (Carbon, Go+React) — Ideal Fresh</text>
-  <rect x="44" y="182" width="250" height="11" rx="3" fill="#94a3b8"/>
-  <text x="300" y="191" font-size="10.5" fill="#475569">188.8k tok (T_std 869.9s)</text>
-  <rect x="44" y="196" width="179" height="11" rx="3" fill="#0d9488"/>
-  <text x="229" y="205" font-size="10.5" font-weight="700" fill="#0f766e">134.9k (-28.5%, T_std -25.1%)</text>
+  <!-- Aggregate 1: SWE-bench Pro V2 All 12 Runs Ideal Cache -->
+  <text x="44" y="175" font-size="11.5" font-weight="600" fill="#1e293b">Large Repos (SWE-bench Pro V2, All 12 Runs) — Ideal Cache</text>
+  <rect x="44" y="182" width="220" height="11" rx="3" fill="#94a3b8"/>
+  <text x="270" y="191" font-size="10.5" fill="#475569">33.95M tok (314 turns, T_std 4,374s)</text>
+  <rect x="44" y="196" width="157" height="11" rx="3" fill="#0d9488"/>
+  <text x="207" y="205" font-size="10.5" font-weight="700" fill="#0f766e">24.24M (-28.6%, Turns -13.4%, T_std -3.2%)</text>
 
-  <!-- Row 2: SWE-bench Pro V2 flipt (Carbon) Ideal Fresh -->
-  <text x="44" y="229" font-size="11.5" font-weight="600" fill="#1e293b">flipt (Carbon, Go+Protobuf) — Ideal Fresh</text>
-  <rect x="44" y="236" width="250" height="11" rx="3" fill="#94a3b8"/>
-  <text x="300" y="245" font-size="10.5" fill="#475569">242.8k tok (Cache* 9.29M)</text>
-  <rect x="44" y="250" width="195" height="11" rx="3" fill="#0d9488"/>
-  <text x="245" y="259" font-size="10.5" font-weight="700" fill="#0f766e">189.3k (-22.0%, Cache* -33.7%)</text>
+  <!-- Aggregate 2: SWE-bench Pro V2 All 12 Runs Ideal Fresh -->
+  <text x="44" y="230" font-size="11.5" font-weight="600" fill="#1e293b">Large Repos (SWE-bench Pro V2, All 12 Runs) — Ideal Fresh</text>
+  <rect x="44" y="237" width="220" height="11" rx="3" fill="#94a3b8"/>
+  <text x="270" y="246" font-size="10.5" fill="#475569">1,026.2k tok (navidrome + flipt + ansible)</text>
+  <rect x="44" y="251" width="199" height="11" rx="3" fill="#0d9488"/>
+  <text x="249" y="260" font-size="10.5" font-weight="700" fill="#0f766e">928.0k (-9.6% overall; Carbon -13.8%)</text>
 
-  <!-- Row 3: ansible 35k files (Carbon) 1st Edit Step -->
-  <text x="44" y="283" font-size="11.5" font-weight="600" fill="#1e293b">ansible (Carbon, 35k files) — Localization</text>
-  <rect x="44" y="290" width="250" height="11" rx="3" fill="#94a3b8"/>
-  <text x="300" y="299" font-size="10.5" fill="#475569">step 218 (110 LLM turns)</text>
-  <rect x="44" y="304" width="133" height="11" rx="3" fill="#0d9488"/>
-  <text x="183" y="313" font-size="10.5" font-weight="700" fill="#0f766e">step 116 (-46.8%, 85 turns)</text>
+  <!-- Aggregate 3: SWE-bench Pro V2 Hydrogen (Fast Model, All 3 Repos) -->
+  <text x="44" y="285" font-size="11.5" font-weight="600" fill="#1e293b">Large Repos · Fast Model Only (Hydrogen, All 3 Pairs) — Ideal Fresh</text>
+  <rect x="44" y="292" width="210" height="11" rx="3" fill="#94a3b8"/>
+  <text x="260" y="301" font-size="10.5" fill="#475569">214.0k tok (T_std 552.3s)</text>
+  <rect x="44" y="306" width="224" height="11" rx="3" fill="#0d9488"/>
+  <text x="274" y="315" font-size="10.5" font-weight="600" fill="#b45309">228.3k (+6.7%, T_std +11.1%)</text>
 
-  <!-- Row 4: ky:K1 (Argon, 3-arm) Ideal Fresh & Std Time -->
-  <text x="44" y="337" font-size="11.5" font-weight="600" fill="#1e293b">ky:K1 (Argon, TypeScript) — 3-Arm Ideal Fresh</text>
-  <rect x="44" y="344" width="250" height="11" rx="3" fill="#94a3b8"/>
-  <text x="300" y="353" font-size="10.5" fill="#475569">89.5k (14 reads, T_std 351.0s)</text>
-  <rect x="44" y="358" width="159" height="11" rx="3" fill="#6366f1"/>
-  <text x="209" y="367" font-size="10.5" font-weight="700" fill="#4338ca">56.8k (-36.5%, T_std 242.2s -31.0%)</text>
-  <rect x="44" y="372" width="218" height="11" rx="3" fill="#0d9488"/>
-  <text x="268" y="381" font-size="10.5" font-weight="600" fill="#0f766e">78.1k (-12.8%, 6 reads -57.1%)</text>
+  <line x1="44" y1="330" x2="486" y2="330" stroke="#e2e8f0" stroke-dasharray="4 3"/>
 
-  <!-- Row 5: ky:K1 (Luna low, 3-arm) Standardized Time -->
-  <text x="44" y="405" font-size="11.5" font-weight="600" fill="#1e293b">ky:K1 (GPT-6 Luna low) — 3-Arm Std Time</text>
-  <rect x="44" y="412" width="250" height="11" rx="3" fill="#94a3b8"/>
-  <text x="300" y="421" font-size="10.5" fill="#475569">282.6s (8 reads, 55.3k fresh*)</text>
-  <rect x="44" y="426" width="218" height="11" rx="3" fill="#6366f1"/>
-  <text x="268" y="435" font-size="10.5" font-weight="600" fill="#4338ca">246.3s (-12.8%, 50.6k fresh*)</text>
-  <rect x="44" y="440" width="134" height="11" rx="3" fill="#0d9488"/>
-  <text x="184" y="449" font-size="10.5" font-weight="700" fill="#0f766e">151.8s (-46.3%, 3 reads, 47.1k)</text>
+  <!-- Aggregate 4: Compact ~40-File Repos All 78 Runs Ideal Fresh -->
+  <text x="44" y="350" font-size="11.5" font-weight="600" fill="#1e293b">Compact ~40-File Repos (chi + ky, All 78 Runs / 7 Models) — Ideal Fresh</text>
+  <rect x="44" y="358" width="205" height="11" rx="3" fill="#94a3b8"/>
+  <text x="255" y="367" font-size="10.5" fill="#475569">1,261.3k tok (85 rg calls)</text>
+  <rect x="44" y="372" width="217" height="11" rx="3" fill="#6366f1"/>
+  <text x="267" y="381" font-size="10.5" font-weight="600" fill="#b45309">1,335.2k (+5.9%, 62 rg -27.1%)</text>
+  <rect x="44" y="386" width="225" height="11" rx="3" fill="#0d9488"/>
+  <text x="275" y="395" font-size="10.5" font-weight="600" fill="#b45309">1,382.1k (+9.6%, 52 rg -38.8%)</text>
 
-  <!-- Right Card: melao vs mela Trade-off & Boundary Summary -->
-  <rect x="508" y="106" width="384" height="372" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
-  <text x="524" y="130" font-size="13.5" font-weight="700" fill="#0f172a">2. melao vs. mela Parity &amp; Governance</text>
-  <text x="524" y="147" font-size="11" fill="#64748b">78 symmetric 3-arm runs (7 models) + 5-repo static audit</text>
+  <!-- Aggregate 5: Compact ~40-File Repos All 78 Runs Std Time -->
+  <text x="44" y="420" font-size="11.5" font-weight="600" fill="#1e293b">Compact ~40-File Repos (chi + ky, All 78 Runs / 7 Models) — Std Time</text>
+  <rect x="44" y="428" width="200" height="11" rx="3" fill="#94a3b8"/>
+  <text x="250" y="437" font-size="10.5" fill="#475569">4,505.6s (333 turns)</text>
+  <rect x="44" y="442" width="233" height="11" rx="3" fill="#6366f1"/>
+  <text x="283" y="451" font-size="10.5" font-weight="600" fill="#b45309">5,249.7s (+16.5% melao, +2.2 turns/task)</text>
+  <rect x="44" y="456" width="238" height="11" rx="3" fill="#0d9488"/>
+  <text x="288" y="465" font-size="10.5" font-weight="600" fill="#b45309">5,367.9s (+19.1% mela, +1.3 turns/task)</text>
+
+  <!-- Right Card: Human Reviewability & Deterministic Governance (All Scales) -->
+  <rect x="516" y="106" width="376" height="382" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="532" y="130" font-size="13.5" font-weight="700" fill="#0f172a">2. Human Review &amp; Contract Safety (All Scales)</text>
+  <text x="532" y="147" font-size="11" fill="#64748b">Explicit blast-radius diffs &amp; sub-30ms CI checks regardless of repo size</text>
 
   <!-- Metric Boxes -->
-  <rect x="524" y="160" width="170" height="62" rx="8" fill="#f0fdfa" stroke="#99f6e4"/>
-  <text x="536" y="180" font-size="11" font-weight="600" fill="#0f766e">Span &amp; ScopeHash Parity</text>
-  <text x="536" y="201" font-size="16.5" font-weight="800" fill="#0d9488">141 / 141 (100%)</text>
-  <text x="536" y="215" font-size="9.5" fill="#475569">Rust, Python, TS, Go (5 repos)</text>
+  <rect x="532" y="160" width="166" height="62" rx="8" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="544" y="180" font-size="11" font-weight="600" fill="#4338ca">Stale @ref Impact Recall</text>
+  <text x="544" y="201" font-size="16.5" font-weight="800" fill="#4f46e5">137 / 137 (100%)</text>
+  <text x="544" y="215" font-size="9.5" fill="#475569">Every affected caller surfaced</text>
 
-  <rect x="706" y="160" width="170" height="62" rx="8" fill="#eef2ff" stroke="#c7d2fe"/>
-  <text x="718" y="180" font-size="11" font-weight="600" fill="#4338ca">Stale @ref Recall &amp; Speed</text>
-  <text x="718" y="201" font-size="16.5" font-weight="800" fill="#4f46e5">137 / 137 (100%)</text>
-  <text x="718" y="215" font-size="9.5" fill="#475569">12–26ms melao vs 12–57ms mela</text>
+  <rect x="710" y="160" width="166" height="62" rx="8" fill="#f0fdfa" stroke="#99f6e4"/>
+  <text x="722" y="180" font-size="11" font-weight="600" fill="#0f766e">Span &amp; Hash Parity</text>
+  <text x="722" y="201" font-size="16.5" font-weight="800" fill="#0d9488">141 / 141 (100%)</text>
+  <text x="722" y="215" font-size="9.5" fill="#475569">12–26ms melao · 12–57ms mela</text>
 
-  <!-- 3-Arm Governance & Exploration Table inside Card -->
-  <rect x="524" y="234" width="352" height="122" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="536" y="253" font-size="11" font-weight="700" fill="#334155">78-Run 3-Arm Matrix (26 Triplets: Go chi + TS ky)</text>
-  <line x1="524" y1="261" x2="876" y2="261" stroke="#e2e8f0"/>
+  <!-- All-Runs Verification Table -->
+  <rect x="532" y="234" width="344" height="122" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="544" y="253" font-size="11" font-weight="700" fill="#334155">Unfiltered Verification Totals (All 90 Runs)</text>
+  <line x1="532" y1="261" x2="876" y2="261" stroke="#e2e8f0"/>
 
-  <text x="536" y="278" font-size="10.5" font-weight="600" fill="#64748b">Metric</text>
-  <text x="684" y="278" font-size="10.5" font-weight="600" fill="#64748b">nomela</text>
+  <text x="544" y="278" font-size="10.5" font-weight="600" fill="#64748b">Dimension</text>
+  <text x="688" y="278" font-size="10.5" font-weight="600" fill="#64748b">nomela</text>
   <text x="752" y="278" font-size="10.5" font-weight="600" fill="#4338ca">melao</text>
-  <text x="822" y="278" font-size="10.5" font-weight="600" fill="#0f766e">mela</text>
+  <text x="818" y="278" font-size="10.5" font-weight="600" fill="#0f766e">mela</text>
 
-  <text x="536" y="297" font-size="10.5" fill="#1e293b">Held-Out Test Pass</text>
-  <text x="684" y="297" font-size="10.5" fill="#475569">25 / 26</text>
-  <text x="752" y="297" font-size="10.5" font-weight="700" fill="#4338ca">26 / 26</text>
-  <text x="822" y="297" font-size="10.5" font-weight="600" fill="#0f766e">25 / 26</text>
+  <text x="544" y="297" font-size="10.5" fill="#1e293b">Large-Repo Pass / Strict</text>
+  <text x="688" y="297" font-size="10.5" fill="#475569">6/6 · —</text>
+  <text x="752" y="297" font-size="10.5" fill="#94a3b8">—</text>
+  <text x="818" y="297" font-size="10.5" font-weight="700" fill="#0f766e">6/6 · 6/6</text>
 
-  <text x="536" y="315" font-size="10.5" fill="#1e293b">Strict Contract Gate</text>
-  <text x="684" y="315" font-size="10.5" fill="#94a3b8">—</text>
+  <text x="544" y="315" font-size="10.5" fill="#1e293b">Small-Repo Test Pass</text>
+  <text x="688" y="315" font-size="10.5" fill="#475569">25 / 26</text>
   <text x="752" y="315" font-size="10.5" font-weight="700" fill="#4338ca">26 / 26</text>
-  <text x="822" y="315" font-size="10.5" font-weight="700" fill="#0f766e">26 / 26</text>
+  <text x="818" y="315" font-size="10.5" font-weight="600" fill="#0f766e">25 / 26</text>
 
-  <text x="536" y="333" font-size="10.5" fill="#1e293b">0 Unreferenced Calls</text>
-  <text x="684" y="333" font-size="10.5" fill="#94a3b8">—</text>
-  <text x="752" y="333" font-size="10.5" fill="#4338ca">24 / 26</text>
-  <text x="822" y="333" font-size="10.5" font-weight="700" fill="#0f766e">26 / 26</text>
+  <text x="544" y="333" font-size="10.5" fill="#1e293b">Small-Repo --strict Gate</text>
+  <text x="688" y="333" font-size="10.5" fill="#94a3b8">—</text>
+  <text x="752" y="333" font-size="10.5" font-weight="700" fill="#4338ca">26 / 26</text>
+  <text x="818" y="333" font-size="10.5" font-weight="700" fill="#0f766e">26 / 26</text>
 
-  <text x="536" y="350" font-size="10.5" fill="#1e293b">rg / grep Searches</text>
-  <text x="684" y="350" font-size="10.5" fill="#475569">85 calls</text>
-  <text x="752" y="350" font-size="10.5" font-weight="600" fill="#4338ca">62 (-27%)</text>
-  <text x="822" y="350" font-size="10.5" font-weight="700" fill="#0f766e">52 (-39%)</text>
+  <text x="544" y="350" font-size="10.5" fill="#1e293b">0 Unreferenced Calls</text>
+  <text x="688" y="350" font-size="10.5" fill="#94a3b8">—</text>
+  <text x="752" y="350" font-size="10.5" fill="#4338ca">24 / 26</text>
+  <text x="818" y="350" font-size="10.5" font-weight="700" fill="#0f766e">26 / 26</text>
 
-  <!-- Key Trace Insight Callout -->
-  <rect x="524" y="368" width="352" height="96" rx="8" fill="#fffbeb" stroke="#fde68a"/>
-  <text x="536" y="387" font-size="11" font-weight="700" fill="#92400e">Trace-Verified Boundary &amp; Contract Insight</text>
-  <text x="536" y="404" font-size="10.2" fill="#78350f">• Hidden invariant saved chi:C2 on Luna (high): nomela</text>
-  <text x="544" y="418" font-size="10.2" fill="#78350f">dropped updateRouteHandler() (404 on subrouters), while</text>
-  <text x="544" y="432" font-size="10.2" fill="#78350f">melao &amp; mela preserved mux.with's @ref contract.</text>
-  <text x="536" y="449" font-size="10.2" fill="#78350f">• On ~40-file libs, hash sync adds ~2–4 turns (+15–30s T_std)</text>
-  <text x="544" y="461" font-size="10.2" fill="#78350f">for fast localizers; on large repos it saves 22–47% context.</text>
+  <!-- Human Review Value Callout -->
+  <rect x="532" y="368" width="344" height="106" rx="8" fill="#f0fdf4" stroke="#bbf7d0"/>
+  <text x="544" y="387" font-size="11" font-weight="700" fill="#166534">Why Human Review Wins at Every Repo Size</text>
+  <text x="544" y="404" font-size="10.2" fill="#14532d">• Diff-visible intent &amp; blast radius: upstream @hash edits</text>
+  <text x="552" y="418" font-size="10.2" fill="#14532d">force explicit caller @ref sign-off directly in code review.</text>
+  <text x="544" y="435" font-size="10.2" fill="#14532d">• No silent coupling: mela flags newly added cross-scope</text>
+  <text x="552" y="449" font-size="10.2" fill="#14532d">calls (26/26) while keeping CI checks under 12–57ms.</text>
+  <text x="544" y="465" font-size="10.2" fill="#14532d">• Preserves non-obvious invariants across AI &amp; human PRs.</text>
 </svg>

@@ -44,6 +44,100 @@ def fmt_delta(new: float | None, old: float | None, text: str) -> str:
     return f"**{cell}**" if pct < 0 else cell
 
 
+def render_overall_aggregates() -> str:
+    swe = json.loads(SWE_RESULTS.read_text())
+    poly = json.loads(POLY_RESULTS.read_text())
+
+    out = [
+        "| Suite (100% Unfiltered Runs) | Arm | Pass | `--strict` / `0`-Unref | Ideal Fresh | Ideal Cache | LLM Turns | Reads / `rg` | Std Time ($\\widehat{T}_{\\text{std}}$) |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+
+    for label, flt in (
+        ("**Large Repos: `SWE-bench Pro V2` (All 6 Pairs = 12 Runs)**", ""),
+        ("↳ Deep Reasoning (`Gemini 4 Carbon`, All 3 Repos)", "-carb-"),
+        ("↳ Fast Production (`Gemini 4 Hydrogen`, All 3 Repos)", "-hyd-"),
+    ):
+        b_rs = [r for r in swe if r["run"].endswith("-nomela") and (not flt or flt in r["run"])]
+        m_rs = [r for r in swe if r["run"].endswith("-mela") and (not flt or flt in r["run"])]
+        n = len(b_rs)
+        b_f, m_f = sum(r["ideal_fresh_tokens"] for r in b_rs), sum(r["ideal_fresh_tokens"] for r in m_rs)
+        b_c, m_c = sum(r["ideal_cache_tokens"] for r in b_rs), sum(r["ideal_cache_tokens"] for r in m_rs)
+        b_t, m_t = sum(r["llm_turns"] for r in b_rs), sum(r["llm_turns"] for r in m_rs)
+        b_rd, m_rd = sum(r["read_file_calls"] for r in b_rs), sum(r["read_file_calls"] for r in m_rs)
+        b_rg, m_rg = sum(r["rg_calls"] for r in b_rs), sum(r["rg_calls"] for r in m_rs)
+        b_s, m_s = sum(r["std_duration_seconds"] for r in b_rs), sum(r["std_duration_seconds"] for r in m_rs)
+        b_p = sum(1 for r in b_rs if (r.get("grade") or {}).get("passed"))
+        m_p = sum(1 for r in m_rs if (r.get("grade") or {}).get("passed"))
+        m_st = sum(1 for r in m_rs if (r.get("grade") or {}).get("mela_check_ok"))
+
+        out.append(
+            f"| {label} | baseline | {b_p}/{n} | — | {b_f:,} | {b_c:,} | {b_t} | {b_rd} / {b_rg} | {b_s:,.1f}s |"
+        )
+        out.append(
+            "| "
+            + " | ".join(
+                [
+                    label,
+                    "**mela**",
+                    f"{m_p}/{n}",
+                    f"{m_st}/{n} · —",
+                    fmt_delta(m_f, b_f, f"{m_f:,}"),
+                    fmt_delta(m_c, b_c, f"{m_c:,}"),
+                    fmt_delta(m_t, b_t, str(m_t)),
+                    f"{fmt_delta(m_rd, b_rd, str(m_rd))} / {fmt_delta(m_rg, b_rg, str(m_rg))}",
+                    fmt_delta(m_s, b_s, f"{m_s:,.1f}s"),
+                ]
+            )
+            + " |"
+        )
+
+    p_base = [r for r in poly if r["condition"] == "nomela"]
+    nb = len(p_base)
+    pb_tot = {
+        "fresh": sum(r["ideal_fresh_tokens"] for r in p_base),
+        "cache": sum(r["ideal_cache_tokens"] for r in p_base),
+        "turns": sum(r["llm_turns"] for r in p_base),
+        "reads": sum(r["read_file_calls"] for r in p_base),
+        "rg": sum(r["rg_calls"] for r in p_base),
+        "std_t": sum(r["std_duration_seconds"] for r in p_base),
+    }
+    for cond in ("nomela", "melao", "mela"):
+        rs = [r for r in poly if r["condition"] == cond]
+        p_cnt = sum(1 for r in rs if r["passed"])
+        s_cnt = sum(1 for r in rs if r.get("mela_strict_ok"))
+        u_cnt = sum(1 for r in rs if r.get("ast_unreferenced_calls") == 0)
+        f_tot = sum(r["ideal_fresh_tokens"] for r in rs)
+        c_tot = sum(r["ideal_cache_tokens"] for r in rs)
+        t_tot = sum(r["llm_turns"] for r in rs)
+        rd_tot = sum(r["read_file_calls"] for r in rs)
+        rg_tot = sum(r["rg_calls"] for r in rs)
+        s_tot = sum(r["std_duration_seconds"] for r in rs)
+
+        arm = "baseline" if cond == "nomela" else (f"**{cond}**" if cond == "mela" else "`melao`")
+        ref = pb_tot if cond != "nomela" else None
+        d = (lambda k: ref[k]) if ref else (lambda k: None)
+        gov = "—" if cond == "nomela" else f"{s_cnt}/{nb} · {u_cnt}/{nb}"
+        out.append(
+            "| "
+            + " | ".join(
+                [
+                    "**Compact ~40-File Libs: `chi + ky` (All 26 Triplets = 78 Runs)**",
+                    arm,
+                    f"{p_cnt}/{nb}",
+                    gov,
+                    fmt_delta(f_tot, d("fresh"), f"{f_tot:,}"),
+                    fmt_delta(c_tot, d("cache"), f"{c_tot:,}"),
+                    fmt_delta(t_tot, d("turns"), str(t_tot)),
+                    f"{fmt_delta(rd_tot, d('reads'), str(rd_tot))} / {fmt_delta(rg_tot, d('rg'), str(rg_tot))}",
+                    fmt_delta(s_tot, d("std_t"), f"{s_tot:,.1f}s"),
+                ]
+            )
+            + " |"
+        )
+    return "\n".join(out)
+
+
 def render_model_rates() -> str:
     rates = json.loads(MODEL_RATES.read_text())
     out = [
@@ -119,9 +213,17 @@ def render_polyglot_summary() -> str:
         "| Model (Tasks) | Arm | Pass | Strict / `0`-Unref | Ideal Fresh | Tool Read Tok | Ideal Cache | Out | Reads / `rg` | Std Time ($\\widehat{T}_{\\text{std}}$) |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
+
+    groups: list[tuple[str, list[tuple[str, str]]]] = []
+    all_pairs: list[tuple[str, str]] = []
     for m in POLY_MODEL_ORDER:
-        tasks = [t for t in ("c1", "c2", "k1", "k2") if (m, t, "nomela") in by_key]
-        base_rs = [by_key[(m, t, "nomela")] for t in tasks]
+        pairs = [(m, t) for t in ("c1", "c2", "k1", "k2") if (m, t, "nomela") in by_key]
+        groups.append((f"{m} (`{len(pairs)}`)", pairs))
+        all_pairs.extend(pairs)
+    groups.append((f"**All 7 Models (`{len(all_pairs)}`)**", all_pairs))
+
+    for group_label, pairs in groups:
+        base_rs = [by_key[(m, t, "nomela")] for m, t in pairs]
         b_tot = {
             "fresh": sum(r["ideal_fresh_tokens"] for r in base_rs),
             "tool_tok": sum(r["tool_output_tokens"] for r in base_rs),
@@ -130,7 +232,7 @@ def render_polyglot_summary() -> str:
             "std_t": sum(r["std_duration_seconds"] for r in base_rs),
         }
         for cond in ("nomela", "melao", "mela"):
-            rs = [by_key[(m, t, cond)] for t in tasks]
+            rs = [by_key[(m, t, cond)] for m, t in pairs]
             n = len(rs)
             p_cnt = sum(1 for r in rs if r["passed"])
             s_cnt = sum(1 for r in rs if r.get("mela_strict_ok"))
@@ -151,7 +253,7 @@ def render_polyglot_summary() -> str:
                 "| "
                 + " | ".join(
                     [
-                        f"{m} (`{n}`)",
+                        group_label,
                         arm,
                         f"{p_cnt}/{n}",
                         gov_col,
@@ -258,6 +360,7 @@ def main() -> None:
     doc = DOC.read_text()
     updated = doc
     for name, table in (
+        ("overall-aggregate-table", render_overall_aggregates()),
         ("model-rates-table", render_model_rates()),
         ("swe-standardized-table", render_swe_standardized()),
         ("polyglot-summary-table", render_polyglot_summary()),

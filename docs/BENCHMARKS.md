@@ -1,31 +1,50 @@
 # Meta-lang (`mela` / `melao`) Steady-State Empirical Benchmarks
 
-All **90 standardized multi-turn agent evaluations** (`78` symmetric 3-arm Go/TypeScript runs + `12` large-repository `SWE-bench Pro V2` runs), **5-repository static parity & fault-injection audits**, per-model throughput fits, and compact step-by-step execution traces are archived under [`benchmarks/results/`](../benchmarks/results/) (together with earlier `encode/httpx` evaluations in `httpx_results.json` and `multimodel_httpx_results.json`). Reproduction scripts and pre-governed baseline patches live in [`benchmarks/`](../benchmarks/).
+All **90 standardized multi-turn agent evaluations** (`12` large-repository `SWE-bench Pro V2` runs + `78` symmetric 3-arm Go/TypeScript runs), **5-repository static parity & fault-injection audits**, per-model throughput fits, and step-by-step execution traces are archived under [`benchmarks/results/`](../benchmarks/results/) (alongside earlier `encode/httpx` runs in `httpx_results.json` and `multimodel_httpx_results.json`). Reproduction scripts and pre-governed baseline patches live in [`benchmarks/`](../benchmarks/).
 
-![Steady-State Evaluation: With vs. Without Meta-lang & melao vs. mela](assets/polyglot_3arm.svg)
+![Steady-State Aggregate Evaluation: Repo Scale vs. Human Review Guarantees](assets/polyglot_3arm.svg)
 
 ---
 
-## 1. Evaluation Design & Deterministic Trace Standardization
+## 1. Unfiltered Overall Findings (Zero Cherry-Picking)
 
-Our evaluation focuses strictly on **steady-state engineering execution** on repositories where Meta-lang governance is **already prepared beforehand** (`benchmarks/chi/mela_baseline.patch`, `benchmarks/ky/mela_baseline.patch`), answering three core questions:
+Every summary number below aggregates **100% of evaluated runs** without subset selection, comparing repositories where Meta-lang governance is already prepared beforehand (**With Meta-lang**: `melao` / `mela`) against an unassisted baseline (**Without Meta-lang**: `nomela`):
 
-1. **With Meta-lang vs. Without Meta-lang (`nomela`)**: How does explicit `@scope` / `@ref` / `@implements` architecture context affect localization cost, file/context consumption, standardized execution time, and subtle contract correctness across both **large multi-module codebases** (`35,000+` files) and **compact libraries** (`~40` files)?
-2. **`melao` (pure-Rust zero-AST) vs. `mela` (single-pass Tree-sitter)**: What is the measured accuracy-vs.-overhead trade-off between pure lexical `melao` (`--no-default-features --bin melao`, `mode = "zero"`) and Tree-sitter `mela` (`mode = "auto"`)?
-3. **Trace-Grounded Boundaries**: In which concrete scenarios do `@ref` synchronization steps add predictable overhead, and what do real `.jsonl` trajectories reveal?
+1. **Token Efficiency Depends on Repository Scale (Large Repos Save Tokens; Small Repos Do Not Guaranteedly Save Tokens)**:
+   - **Large multi-module repositories (`SWE-bench Pro V2`, all `12` runs across `navidrome`, `flipt`, and 35k-file `ansible`)**: Cold-start localization dominates agent cost. Across all 12 runs combined, `mela` reduced **`Ideal Fresh` tokens by -9.6% (`1,026.2k -> 928.0k`)**, **`Ideal Cache` tokens by -28.6% (`33.95M -> 24.24M`)**, **LLM turns by -13.4% (`314 -> 272`)**, and **standardized time by -3.2% (`4,374.4s -> 4,232.8s`)**—driven by deep-reasoning runs (`Carbon`: `-13.8%` `Ideal Fresh`, `-35.3%` `Ideal Cache`, `-21.2%` turns), while fast skimming runs (`Hydrogen`) incurred a modest `+6.7%` `Ideal Fresh` (`+11.1%` $\widehat{T}_{\text{std}}$) sync cost.
+   - **Compact `~40`-file libraries (`go-chi/chi` + `sindresorhus/ky`, all `78` runs = `26` triplets across 7 models)**: Unassisted `rg` already localizes targets in a few turns, so running `hash --write`, updating downstream `@ref` hashes, and passing `--strict` adds a net governance cost overall: **`+5.9%` `Ideal Fresh` (`+16.5%` $\widehat{T}_{\text{std}}$) on `melao`** and **`+9.6%` `Ideal Fresh` (`+19.1%` $\widehat{T}_{\text{std}}$) on `mela`**, while cutting blind `rg` searches across all 26 triplets by **`-27.1%` (`melao`)** and **`-38.8%` (`mela`)**.
+2. **Human Reviewability & Deterministic Contract Safety Hold at Every Scale**:
+   - **Diff-visible blast radius & caller sign-off**: Whenever an upstream `@scope` body changes, `mela` / `melao` updates its `@hash` and requires every affected downstream `@ref` hash to be reviewed and updated explicitly in the PR diff (**`137/137` = `100.0%` stale-`@ref` recall** across 5 repositories; **`100%` `--strict` compliance** across all `58/58` governed agent runs). Human reviewers immediately see *which* downstream contracts were impacted and *why* (`Intent`), instead of hunting callers manually across files.
+   - **Zero silent cross-scope coupling in `<60ms`**: Across all `26` 3-arm triplets, Tree-sitter `mela` achieved **`26/26` (100%)** zero unreferenced cross-scope calls (`12.3–56.8ms`), and pure-Rust zero-AST `melao` achieved **`24/26` (92.3%)** zero unreferenced calls plus **`26/26` (100%)** held-out test pass (`11.9–26.0ms`).
 
-### Eliminating Provider Cache-Routing & Speed Jitter (`standardize_telemetry.py`)
+<!-- overall-aggregate-table:begin -->
+| Suite (100% Unfiltered Runs) | Arm | Pass | `--strict` / `0`-Unref | Ideal Fresh | Ideal Cache | LLM Turns | Reads / `rg` | Std Time ($\widehat{T}_{\text{std}}$) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **Large Repos: `SWE-bench Pro V2` (All 6 Pairs = 12 Runs)** | baseline | 6/6 | — | 1,026,198 | 33,945,488 | 314 | 215 / 66 | 4,374.4s |
+| **Large Repos: `SWE-bench Pro V2` (All 6 Pairs = 12 Runs)** | **mela** | 6/6 | 6/6 · — | **928,042 (-9.6%)** | **24,236,776 (-28.6%)** | **272 (-13.4%)** | **204 (-5.1%)** / **54 (-18.2%)** | **4,232.8s (-3.2%)** |
+| ↳ Deep Reasoning (`Gemini 4 Carbon`, All 3 Repos) | baseline | 3/3 | — | 812,212 | 29,726,056 | 217 | 164 / 52 | 3,822.2s |
+| ↳ Deep Reasoning (`Gemini 4 Carbon`, All 3 Repos) | **mela** | 3/3 | 3/3 · — | **699,744 (-13.8%)** | **19,227,877 (-35.3%)** | **171 (-21.2%)** | **151 (-7.9%)** / **37 (-28.8%)** | **3,619.4s (-5.3%)** |
+| ↳ Fast Production (`Gemini 4 Hydrogen`, All 3 Repos) | baseline | 3/3 | — | 213,986 | 4,219,432 | 97 | 51 / 14 | 552.3s |
+| ↳ Fast Production (`Gemini 4 Hydrogen`, All 3 Repos) | **mela** | 3/3 | 3/3 · — | 228,298 (+6.7%) | 5,008,899 (+18.7%) | 101 (+4.1%) | 53 (+3.9%) / 17 (+21.4%) | 613.4s (+11.1%) |
+| **Compact ~40-File Libs: `chi + ky` (All 26 Triplets = 78 Runs)** | baseline | 25/26 | — | 1,261,259 | 13,168,558 | 333 | 176 / 85 | 4,505.6s |
+| **Compact ~40-File Libs: `chi + ky` (All 26 Triplets = 78 Runs)** | `melao` | 26/26 | 26/26 · 24/26 | 1,335,167 (+5.9%) | 15,534,688 (+18.0%) | 390 (+17.1%) | **167 (-5.1%)** / **62 (-27.1%)** | 5,249.7s (+16.5%) |
+| **Compact ~40-File Libs: `chi + ky` (All 26 Triplets = 78 Runs)** | **mela** | 25/26 | 26/26 · 26/26 | 1,382,142 (+9.6%) | 15,235,193 (+15.7%) | 366 (+9.9%) | **162 (-8.0%)** / **52 (-38.8%)** | 5,367.9s (+19.1%) |
+<!-- overall-aggregate-table:end -->
+
+---
+
+## 2. Deterministic Trace Standardization (`standardize_telemetry.py`)
 
 Raw API `input_tokens` vs. `cache_read_tokens` and raw wall-clock duration suffer from two external provider confounders:
-- **Load-balanced KV-cache replica misses**: When a load-balanced model pool routes a turn onto a cold replica (or starts with/without a warm system-prompt cache), identical agent trajectories swing wildly in raw API `input_tokens`. For example, on `GPT-6 Astra` (`chi:C1` vs. `chi:C2`), Turn 1 hit `13,184` cached system tokens on `C2` (`api_fresh = 22,705`) vs. `0` on `C1` (`api_fresh = 50,587`), even though `C1`'s true context was smaller (`26,940` vs. `36,765`). Similarly, on `SWE-bench Pro V2` (`flipt`, `Carbon`), mid-run prefix-cache misses made raw API fresh tokens appear `+25.4%` higher under `mela`, when the true trace context was **-22.0% lower**.
-- **Time-varying provider inference throughput**: Queueing and token/sec fluctuations across hours distort raw `duration_seconds` comparisons.
+- **Load-balanced KV-cache replica misses**: When a load-balanced pool routes a turn to a cold replica (or starts with/without a warm system-prompt cache), identical trajectories report drastically different raw API `input_tokens` (e.g., on `GPT-6 Astra`, Turn 1 hit `13,184` cached system tokens on `chi:C2` vs. `0` on `chi:C1`; on `SWE-bench Pro V2` `flipt` `Carbon`, mid-run cache misses inflated raw API fresh input despite a `-22.0%` smaller true prompt trajectory).
+- **Time-varying provider inference throughput**: Queueing and token/sec fluctuations across hours distort raw `duration_seconds`.
 
-Because every run archives its complete per-turn native token log (`rollout.jsonl` `token_count.last_token_usage` on `codex exec`, and `transcript_full.jsonl` `PLANNER_RESPONSE` token records on `agy`) alongside tool execution timestamps, [`benchmarks/standardize_telemetry.py`](../benchmarks/standardize_telemetry.py) computes exact, provider-invariant metrics (while preserving raw API fields in JSON):
+Because every run archives its exact per-turn native token log (`rollout.jsonl` `token_count.last_token_usage` on `codex exec`, and `transcript_full.jsonl` `PLANNER_RESPONSE` token records on `agy`) plus tool timestamps, [`benchmarks/standardize_telemetry.py`](../benchmarks/standardize_telemetry.py) computes provider-invariant metrics directly from the saved traces (while keeping raw API fields in JSON):
 
 1. **Exact Deterministic Prefix-Cache Split** from native per-turn prompt token lengths $(L_1, \dots, L_N)$:
    $$S_{\text{in}} = \sum_{t=1}^{N} L_t, \qquad I_{\text{fresh}}^{\star} = L_1 + \sum_{t=2}^{N} \max(0,\, L_t - L_{t-1}), \qquad I_{\text{cache}}^{\star} = S_{\text{in}} - I_{\text{fresh}}^{\star}$$
-   alongside **`Tool Read Tok`** (native tokens of file reads and command outputs ingested into prompt history).
-2. **Unified Per-Model Standardized Latency ($\widehat{T}_{\text{std}}$)**: Non-overlapping local tool intervals are merged into $T_{\text{tool}}$, and Huber-weighted coordinate descent across all per-turn trace observations (`1,010` turns across 7 model configurations) fits unified throughput rates $(\alpha_m, \beta_{\text{fresh},m}, \beta_{\text{cache},m}, \gamma_{\text{out},m})$ per model $m$:
+   alongside **`Tool Read Tok`** (native tokens of file reads and shell outputs ingested into prompt history).
+2. **Unified Per-Model Standardized Latency ($\widehat{T}_{\text{std}}$)**: Non-overlapping local tool intervals are merged into $T_{\text{tool}}$, and Huber-weighted coordinate descent across all `1,010` per-turn observations fits unified throughput constants $(\alpha_m, \beta_{\text{fresh},m}, \beta_{\text{cache},m}, \gamma_{\text{out},m})$ per model $m$:
    $$\widehat{T}_{\text{std}}(r) = T_{\text{tool}}(r) + \alpha_m N_r + \beta_{\text{fresh},m}\frac{I_{\text{fresh},r}^{\star}}{1000} + \beta_{\text{cache},m}\frac{I_{\text{cache},r}^{\star}}{1000} + \gamma_{\text{out},m}\frac{O_{\text{out},r}}{1000}$$
 
 <!-- model-rates-table:begin -->
@@ -42,14 +61,11 @@ Because every run archives its complete per-turn native token log (`rollout.json
 
 ---
 
-## 2. Core Comparison 1: With Meta-lang vs. Without Meta-lang
+## 3. Full Dataset Breakdown: Large vs. Compact Repositories
 
-### 2.1 Large Multi-Module Repositories (`SWE-bench Pro V2`: `navidrome`, `flipt`, `ansible`)
+### 3.1 Large Multi-Module Repositories (`SWE-bench Pro V2`, All 12 Runs)
 
-On large real-world codebases from [`scaleapi/SWE-bench_Pro-os`](https://github.com/scaleapi/SWE-bench_Pro-os) graded against official `fail_to_pass` + `pass_to_pass` test suites, cold-start localization dominates agent cost. With selective pre-governed `.mela/` scopes and `.melaignore` boundaries prepared ahead of evaluation:
-
-- On **`Gemini 4 Carbon`**, `mela` reduced **`Ideal Fresh` context on all 3/3 repositories** (**-28.5%** on `navidrome`, **-22.0%** on `flipt`, **-1.3%** on `ansible`), cut **`Ideal Cache` cumulative context by -35.3% (`29.73M -> 19.23M` tokens)**, reduced **LLM turns on 3/3 repositories** (`110 -> 85` on `ansible`), and cut cold-start localization to first edit on 35,000-file `ansible` nearly in half (**`step 218 -> step 116`, -46.8%**).
-- On **`Gemini 4 Hydrogen`**, `mela` cut `flipt` `read_file` calls by **-50.0% (`18 -> 9`)** (`Ideal Fresh` `-0.4%`) and cut `navidrome` output/thinking tokens by **-24.3%** while passing **12/12** official test suites.
+Repositories from [`scaleapi/SWE-bench_Pro-os`](https://github.com/scaleapi/SWE-bench_Pro-os) graded against official `fail_to_pass` + `pass_to_pass` test suites with selective pre-governed `.mela/` scopes and `.melaignore` boundaries:
 
 <!-- swe-standardized-table:begin -->
 | Model | Repository | Arm | Official Tests | Ideal Fresh | Ideal Cache | Out | LLM Turns | `read_file` / `rg` | 1st Edit | Std Time ($\widehat{T}_{\text{std}}$) |
@@ -68,15 +84,11 @@ On large real-world codebases from [`scaleapi/SWE-bench_Pro-os`](https://github.
 | Gemini 4 Hydrogen | `ansible` (Python, 35k files) | **mela** | 20/20 + `mela check` | 110,269 (+15.1%) | 2,508,182 (+2.0%) | 33,119 (+19.1%) | **38 (-20.8%)** | 31 (+40.9%) / 11 (+57.1%) | step 63 (+10.5%) | 333.9s (+13.8%) |
 <!-- swe-standardized-table:end -->
 
-### 2.2 Compact Libraries: 78-Run Symmetric 3-Arm Matrix (`go-chi/chi` Go & `sindresorhus/ky` TypeScript)
+### 3.2 Compact Libraries: 78-Run Symmetric 3-Arm Matrix (`go-chi/chi` Go & `sindresorhus/ky` TypeScript)
 
-To stress-test Meta-lang on smaller, dense libraries (`44` Go files in `chi`, `39` TypeScript files in `ky`) where unassisted `rg` is already fast, we ran **78 symmetric 3-arm evaluations** (`26` triplets: `nomela` vs. `melao` vs. `mela`) across **7 model configurations** (`GPT-6 Luna low`, `GPT-6 Luna high`, `GPT-6.1 Sol`, `GPT-6 Astra` on `codex exec`, plus `Gemini 4 Hydrogen`, `Gemini 4 Argon`, `Gemini 4 Carbon` on `agy`) and **4 cross-module contract/feature tasks**:
-- **`chi:C1`**: Refactor `patNextSegment` from a 6-value tuple into `patSegment` across trie insertion (`InsertRoute`, `addChild`), structural pattern matching (`findPattern`), and parameter key validation (`patParamKeys`).
-- **`chi:C2`**: Add named route registration and lookup (`Named`, `RouteName`, `RoutePattern`) across `chi.go`, `context.go` (pooled reset/clone), `tree.go`, and `mux.go` (including mounted sub-routers).
-- **`ky:K1`**: Thread `TimeoutPhase` (`'total' | 'request' | 'response'`) across `TimeoutError.ts`, `timeout.ts`, `index.ts`, and all timeout call sites inside 1,350-line `Ky.ts`.
-- **`ky:K2`**: Thread `retry.attemptHeader` (`string | false`) across `types/retry.ts`, `types/options.ts`, `core/constants.ts`, `utils/normalize.ts`, `index.ts`, and `core/Ky.ts`.
+All `78` symmetric 3-arm evaluations (`26` triplets: `nomela` vs. `melao` vs. `mela`) across `44`-file `go-chi/chi` (`C1`: `patNextSegment` tuple-to-struct contract refactor; `C2`: cross-module named routes & sub-router composition) and `39`-file `sindresorhus/ky` (`K1`: `TimeoutError` phase contract across 1,350-line `Ky.ts`; `K2`: `retry.attemptHeader` option normalization & forwarding):
 
-#### Per-Model 3-Arm Summary (`78` Runs = `26` Triplets)
+#### Per-Model & All-Models 3-Arm Aggregates (`78` Runs = `26` Triplets)
 
 <!-- polyglot-summary-table:begin -->
 | Model (Tasks) | Arm | Pass | Strict / `0`-Unref | Ideal Fresh | Tool Read Tok | Ideal Cache | Out | Reads / `rg` | Std Time ($\widehat{T}_{\text{std}}$) |
@@ -102,6 +114,9 @@ To stress-test Meta-lang on smaller, dense libraries (`44` Go files in `chi`, `3
 | Gemini 4 Carbon (`2`) | baseline | 2/2 | — | 259,763 | 186,981 | 4,733,650 | 85,719 | 39 / 12 | 1,293.0s |
 | Gemini 4 Carbon (`2`) | `melao` | 2/2 | 2/2 · 2/2 | **236,355 (-9.0%)** | **165,540 (-11.5%)** | **3,582,945 (-24.3%)** | 91,770 (+7.1%) | 37 / 4 | 1,307.6s (+1.1%) |
 | Gemini 4 Carbon (`2`) | **mela** | 2/2 | 2/2 · 2/2 | 279,316 (+7.5%) | 202,184 (+8.1%) | 4,840,107 (+2.2%) | 106,443 (+24.2%) | 45 / 8 | 1,512.5s (+17.0%) |
+| **All 7 Models (`26`)** | baseline | 25/26 | — | 1,261,259 | 694,604 | 13,168,558 | 232,616 | 176 / 85 | 4,505.6s |
+| **All 7 Models (`26`)** | `melao` | 26/26 | 26/26 · 24/26 | 1,335,167 (+5.9%) | 746,813 (+7.5%) | 15,534,688 (+18.0%) | 257,739 (+10.8%) | 167 / 62 | 5,249.7s (+16.5%) |
+| **All 7 Models (`26`)** | **mela** | 25/26 | 26/26 · 26/26 | 1,382,142 (+9.6%) | 777,062 (+11.9%) | 15,235,193 (+15.7%) | 289,519 (+24.5%) | 162 / 52 | 5,367.9s (+19.1%) |
 <!-- polyglot-summary-table:end -->
 
 #### Complete Per-Task Standardized 3-Arm Results (`78` Runs)
@@ -191,11 +206,9 @@ To stress-test Meta-lang on smaller, dense libraries (`44` Go files in `chi`, `3
 
 ---
 
-## 3. Core Comparison 2: `melao` (Pure-Rust Zero-AST) vs. `mela` (Single-Pass Tree-sitter)
+## 4. `melao` vs. `mela` Static Parity & Human-Review Audit (5 Repositories)
 
-### 3.1 Static Parity, Fault-Injection Recall & Latency Audit (5 Repositories)
-
-Across five governed repositories spanning Rust, Python, TypeScript, and Go (`benchmarks/governance_audit.py`), we compared `./target/release/mela` against pure-Rust `melao` (`--no-default-features --bin melao`, zero C grammars compiled in):
+Comparing `./target/release/mela` against pure-Rust `melao` (`--no-default-features --bin melao`, zero C grammars compiled in) via single-edge `@ref` deletion and upstream Scope mutation (`benchmarks/governance_audit.py`):
 
 <!-- governance-parity-table:begin -->
 | Repository (Language) | Scopes | Span Parity (`mela`=`melao`) | Hash Parity (`mela`=`melao`) | Stale `@ref` Recall | Direct Call `@ref` Recall* | `melao check` | `mela check` | `mela search` |
@@ -207,35 +220,23 @@ Across five governed repositories spanning Rust, Python, TypeScript, and Go (`be
 | `rust-audit (Rust adversarial fixture)` | 37 | **37/37** (100%) | **37/37** (100%) | **27/27** (100%) | 23/27 (85.2%) | **13.6ms** | 12.3ms | 14.5ms |
 <!-- governance-parity-table:end -->
 
-\* *Why Direct Call `@ref` Recall is `<100%` by design (`docs/SPEC.md` §7)*: Every unflagged edge upon `@ref` deletion is a **non-call architectural dependency**—Rust struct/enum type imports (`core.model`, `core.config`), TypeScript `instanceof ForceRetryError` checks or bound method references (`this.#retry(this.#fetch)`), and Go interface/pool contracts (`chi.router`, `context`). Detecting those automatically would require multi-second compiler type-checking; instead, `mela` surfaces **85–100%** of direct cross-scope calls as non-blocking warnings in **12–57ms**, while **stale `@ref` hash propagation achieves 100.0% (`137/137`) recall** across all edges in both `mela` and `melao`.
+\* *Why Direct Call `@ref` Recall is `<100%` by design (`docs/SPEC.md` §7)*: Unflagged deleted `@ref` edges are non-call architectural dependencies—struct/enum type imports (`core.model`, `core.config`), TypeScript `instanceof` checks or bound callbacks (`this.#retry(this.#fetch)`), and Go interface/pool contracts (`chi.router`, `context`). Detecting those automatically would require compiler type-checking; instead, `mela` surfaces **85–100%** of direct cross-scope calls as non-blocking warnings in **12–57ms**, while **stale `@ref` hash propagation achieves 100.0% (`137/137`) recall** across all edges in both `mela` and `melao`.
 
-### 3.2 Agent-Level Trade-off Across the 26 Triplets (`melao` vs. `mela`)
-
-1. **Where pure-Rust `melao` excels (`26/26` test pass, `24/26` zero unreferenced AST calls)**:
-   - Because pre-existing `@ref` edges are already verified deterministically via `ScopeHash`, `melao` achieved **92.3% (`24/26`)** full AST call-graph completeness with **zero syntax parsing** (`11.9–26.0ms`).
-   - On deeper reasoning models (`Gemini 4 Argon` and `Gemini 4 Carbon`), `melao`'s zero-warning lexical loop avoided extra AST warning inspection turns: on `Argon` (`ky:K1`), `melao` cut `read_file` calls from `14 -> 5` (**-64.3%**), `Ideal Fresh` by **-36.5% (`89.5k -> 56.8k`)**, and `Std Time` by **-31.0% (`351.0s -> 242.2s`)**; on `Carbon` (`c2 + k1`), `melao` cut `Ideal Fresh` by **-9.0% (`259.8k -> 236.4k`)** and `Ideal Cache` by **-24.3% (`4.73M -> 3.58M`)**.
-2. **Where Tree-sitter `mela` pulls ahead (`26/26` zero unreferenced AST calls, `-38.8%` fewer `rg` calls)**:
-   - **Catching newly introduced cross-scope calls**: In both `poly-c1-luna-low-melao` and `poly-c1-luna-high-melao`, refactoring `tree.find_pattern` (`tree.go:656`) introduced a brand-new call to `patNextSegment` where `findPattern` previously used inline `strings.IndexByte`. Pure-lexical `melao` verified all pre-existing `@ref`s and passed `--strict`, leaving `1` undocumented dependency edge (`AST Unref = 1`). In both `poly-c1-luna-low-mela` and `poly-c1-luna-high-mela`, `mela hash --write` flagged `[UnreferencedCall]` immediately, achieving **`26/26` (100%)** call-graph completeness across all 7 models.
-   - **Inner-symbol `mela search` & lower `Luna` latency**: Indexing unannotated inner methods, types, and `const`/`var` declarations cut total `rg` calls across all 26 triplets by **-38.8% (`85 -> 52`, vs. `62` in `melao`)** and reduced `GPT-6 Luna (low)` total standardized time across all 4 tasks by **-18.3% (`683.6s -> 558.8s`)**, led by **`ky:K1` (`282.6s -> 151.8s`, -46.3%)** and **`ky:K2` (`212.0s -> 149.7s`, -29.4%)**.
+**Practical `melao` vs. `mela` Guidance**:
+- **`melao` (`12–26ms`, zero C toolchain)**: Identical `ScopeHash` and `100%` stale-`@ref` blast-radius verification for CI gates and human PR review across *any* language with comments (`+5.9%` `Ideal Fresh` on the 78-run small-repo matrix, `26/26` test pass, `24/26` zero unreferenced calls).
+- **`mela` (`12–57ms`, single-pass Tree-sitter)**: Adds inner-symbol `mela search` indexing (`-38.8%` `rg` calls vs. `-27.1%` on `melao`) and flags newly introduced cross-scope calls (`26/26` zero unreferenced calls, catching the new `tree.find_pattern -> patNextSegment` edge missed in the two `Luna` `chi:C1` `melao` runs).
 
 ---
 
-## 4. Real Trace Insights & Honest Boundary Analysis
+## 5. Step-Level Trace Analysis (`polyglot_trace_summaries.json`)
 
-Inspecting the archived step-level traces (`benchmarks/results/polyglot_trace_summaries.json`) explains both where Meta-lang prevents real defects and where its synchronization overhead shows up:
+Reading the archived trajectories illustrates how contract annotations aid human review and where small-library overhead arises:
 
-1. **How Explicit `@ref` Invariants Prevented a Silent Sub-Router `404` Bug (`chi:C2` on `GPT-6 Luna high`)**:
-   - In `go-chi/chi`, mounting a sub-router via `r.Route("/api/v1", func(api Router) { api.Named("users.detail").Get(...) })` creates a non-inline `*Mux` whose `api.handler` remains `nil` unless `mx.updateRouteHandler()` freezes the parent router stack before deriving an inline view.
-   - **Without Meta-lang (`poly-c2-luna-high-nomela`, `FAIL`)**: `Luna (high)` read raw `mux.go:210-275`, assumed `if !mx.inline && mx.handler == nil { mx.updateRouteHandler() }` in `With()` was only needed when appending middlewares, and omitted it from `Named()`. Every upstream `chi` test passed, yet nested sub-router requests silently returned `404 page not found` (`TestHeldoutC2NamedRoutesDispatchAndComposition`).
-   - **With Meta-lang (`poly-c2-luna-high-melao` & `poly-c2-luna-high-mela`, both `PASS`)**: In the governed baseline, `mux.with` carried the explicit dependency contract:
-     `// @ref mux.update_route_handler sha256:f10f3ebb64db69b6 : freeze parent stack before deriving an inline view`
-     Guided by that invariant, `Luna (high)` delegated via `mx.With()` in `melao` and explicitly preserved `mx.updateRouteHandler()` + `@ref default mux.update_route_handler` in `mela`, passing all held-out sub-router tests.
-   - **Low-Effort Failure Mode (`poly-c2-luna-low-mela`, `FAIL`)**: Under `effort="low"`, `Luna (low)` left its newly added `Named()` method unannotated (without `@scope mux.named`) and skipped `mx.updateRouteHandler()`. Because `mela check --strict` validates declared `@scope` contracts without forcing every helper to be annotated, an unannotated new function can still bypass contract review when reasoning effort is set too low.
-2. **When Unassisted `nomela` Is Faster (The Compact-Library Boundary)**:
-   - On compact `~40`-file libraries (`chi` and `ky`) paired with fast single-shot localizers (`GPT-6 Astra`, `GPT-6.1 Sol`, `Gemini 4 Hydrogen` on `chi:C1`), unassisted `nomela` already locates the target file in `2–3` shell commands (`5–7` LLM turns total). Adding `mela hash --write`, updating downstream `@ref` hashes, and running `mela check --strict` adds a predictable **`2–3` extra turns (`+15–30s` $\widehat{T}_{\text{std}}$)** even when `Ideal Fresh` and `Tool Read Tok` decrease (`Astra chi:C1`: `Ideal Fresh -4.9%`, `Tool Read Tok -18.4%`, `Turns 5 -> 7`, `Std Time 62.8s -> 81.4s`).
-   - Furthermore, when a thorough model (`Luna high` on `chi:C2`) authors multiple *new* nested `@scope` blocks (`mux.named`, `tree.insert_route_named`), wiring hashes bottom-up adds extra `hash --write` turns.
-   - As repository size and cross-file fan-out grow (`navidrome`, `flipt`, 35k-file `ansible`, or 1,350-line `Ky.ts` on `Argon` and `Luna low`), localization savings (`-22%` to `-36.5%` `Ideal Fresh`, `-31%` to `-46.3%` `Std Time`) outweigh the `2–3` synchronization steps.
-3. **Trace-Driven CLI Refinements Shipped in `v0.1.2`**:
-   - **Single-Pass `hash --write` Local Diagnostics (`src/cli.rs`)**: Surfaces `EmptyScopeIntent`, `UnreferencedCall`, and broken `@ref` targets immediately during `mela hash --write` (`[provisional: fix local issue(s) above first]`), eliminating a 2-hop hash bounce observed in early `Luna` traces.
-   - **Top-Level TypeScript & Go `const` / `var` / `enum` Indexing (`src/adapter/treesitter.rs`)**: Allows `mela search` to resolve unannotated option tables (`kyOptionKeys`, `beforeRetryOptionKeys`) directly with `file:start-end` spans, cutting fallback `rg` searches by `-38.8%` across the 78-run matrix.
-   - **Settle-Code-First Workflow & Dot-Directory Pruning (`src/prompt.rs`, `src/index.rs`)**: Instructs agents to run formatters/tests *before* `mela hash --write` once, and prunes hidden harness dot-directories (`.deja/`, `.codex/`) in $O(1)$ during directory walks.
+1. **Preserving Non-Obvious Invariants (`chi:C2` Sub-Router `404` Case)**:
+   - In `go-chi/chi`, deriving an inline router view on a mounted sub-router requires freezing the parent middleware stack (`if !mx.inline && mx.handler == nil { mx.updateRouteHandler() }`).
+   - In `poly-c2-luna-high-nomela` (**FAIL**), `Luna (high)` read raw `mux.go`, assumed `updateRouteHandler()` in `With()` only mattered when adding middleware, and omitted it in `Named()`—passing upstream unit tests while breaking mounted sub-routers with `404 page not found`. In both `poly-c2-luna-high-melao` and `poly-c2-luna-high-mela` (**PASS**), `mux.with` carried `@ref mux.update_route_handler : freeze parent stack before deriving an inline view`, and both runs preserved the invariant.
+   - Conversely, in `poly-c2-luna-low-mela` (**FAIL**), low reasoning effort left the new `Named()` method unannotated (without `@scope`) and skipped that invariant—highlighting that during human PR review, checking `mela status --untracked` for newly added public methods complements `mela check --strict`.
+2. **Why Small Libraries Add `+1.3` to `+2.2` Turns/Task on Average**:
+   - On `40`-file repositories where fast models already finish unassisted edits in `5–8` turns, running `mela hash --write`, updating caller `@ref` lines, and verifying `mela check --strict` adds `2–3` short turns (`~15–30s` $\widehat{T}_{\text{std}}$) per task—the direct, bounded price of producing a human-auditable contract diff.
+3. **Trace-Driven CLI Refinements (`v0.1.2`)**:
+   - `mela hash --write` reports local scope issues (`EmptyScopeIntent`, `UnreferencedCall`, broken `@ref` targets) inline on the first pass, indexes top-level TS/Go `const`/`var`/`enum` declarations in `mela search`, enforces a settle-code-first workflow in `.mela/prompt.md`, and prunes hidden harness dot-directories in $O(1)$.

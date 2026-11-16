@@ -924,3 +924,202 @@ fn search_indexes_inner_symbols_camelcase_and_explain_alias() {
     assert_eq!(file_node["kind"], "file");
     assert_eq!(file_node["is_external"], false);
 }
+
+#[test]
+fn strip_removes_only_mela_directives_across_polyglot_comments_and_masks() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("proj");
+    copy_dir(&auth_example(), &root);
+
+    // 1. Add TypeScript file with JSDoc `/** ... */`, `@param`, pure-directive block `/* ... */`,
+    //    inline trailing `// @ref`, and template literal containing fake `// @scope`.
+    fs::write(
+        root.join("src/client.ts"),
+        "/** @scope ts.client\n\
+         \x20* @hash sha256:1111222233334444\n\
+         \x20* @implements spec.auth sha256:deadbeefdeadbeef\n\
+         \x20* Preserve caller correlation headers across retries.\n\
+         \x20* @param token Bearer credential\n\
+         \x20*/\n\
+         export function callApi(token: string): string {\n\
+         \x20   const literal = `// @scope not.a.directive\n// @hash sha256:0000`;\n\
+         \x20   /*\n\
+         \x20    * @ref.begin auth.verify_token sha256:1111222233334444\n\
+         \x20    */\n\
+         \x20   const ok = token.length > 0; // @ref.ignore length : built-in check\n\
+         \x20   /* @ref.end */\n\
+         \x20   // Ordinary inline rationale stays intact.\n\
+         \x20   return ok ? literal : \"\";\n\
+         }\n",
+    )
+    .unwrap();
+
+    // 2. Add Rust file with raw string literal containing `@scope` and `///` doc comments
+    fs::write(
+        root.join("src/snippet.rs"),
+        "/// @scope rs.snippet\n\
+         /// @hash sha256:aaaabbbbccccdddd\n\
+         /// Public doc summary remains intact.\n\
+         pub fn demo() -> &'static str {\n\
+         \x20   r#\"\n\
+         // @scope inside.raw.string\n\
+         // @hash sha256:ffff\n\
+         \"#\n\
+         }\n",
+    )
+    .unwrap();
+
+    // 3. Add Markdown code fence inside DESIGN.md to ensure fenced `@scope` examples stay untouched
+    let orig_design = fs::read_to_string(root.join("DESIGN.md")).unwrap();
+    fs::write(
+        root.join("DESIGN.md"),
+        format!("{orig_design}\n```python\n# @scope fenced.example\n# @hash sha256:1234\n```\n"),
+    )
+    .unwrap();
+
+    // 4. Add `.melaignore` excluding `fixtures/` to verify ignored files are copied verbatim by default
+    fs::write(root.join(".melaignore"), "fixtures/\nfixtures/**\n").unwrap();
+    fs::create_dir_all(root.join("fixtures")).unwrap();
+    let fixture_src = "# @scope fixture.kept\n# Fixture comment.\ndef f(): pass\n";
+    fs::write(root.join("fixtures/sample.py"), fixture_src).unwrap();
+
+    let out_dir = tmp.path().join("clean_out");
+    let res = run(
+        MELAO,
+        &root,
+        &["strip", "-o", out_dir.to_str().unwrap(), "--format", "json"],
+    );
+    assert!(res.status.success(), "{}", stderr(&res));
+    let summary: serde_json::Value = serde_json::from_str(&stdout(&res)).unwrap();
+    assert!(summary["stripped_files"].as_u64().unwrap() >= 5);
+    assert!(summary["removed_directives"].as_u64().unwrap() >= 15);
+
+    // `.mela/` and `.melaignore` must not exist in exported clean tree
+    assert!(!out_dir.join(".mela").exists());
+    assert!(!out_dir.join(".melaignore").exists());
+
+    // Python auth.py: `@scope`, `@hash`, `@implements`, `@ref` gone; prose Intent kept!
+    let clean_auth = fs::read_to_string(out_dir.join("src/auth.py")).unwrap();
+    assert!(!clean_auth.contains("@scope"), "{clean_auth}");
+    assert!(!clean_auth.contains("@hash"), "{clean_auth}");
+    assert!(!clean_auth.contains("@implements"), "{clean_auth}");
+    assert!(!clean_auth.contains("@ref"), "{clean_auth}");
+    assert!(
+        clean_auth.contains("Verify HMAC-SHA256") || clean_auth.contains("JWT"),
+        "ordinary/intent comments must remain: {clean_auth}"
+    );
+
+    // TypeScript client.ts: balanced JSDoc `/** ... */` & `@param` & template literal preserved; pure-directive `/* ... */` shell & inline `@ref.ignore` gone!
+    let clean_ts = fs::read_to_string(out_dir.join("src/client.ts")).unwrap();
+    assert!(clean_ts.starts_with("/**\n"), "{clean_ts}");
+    assert!(
+        clean_ts.contains(" * Preserve caller correlation headers across retries.\n"),
+        "{clean_ts}"
+    );
+    assert!(
+        clean_ts.contains(" * @param token Bearer credential\n */"),
+        "{clean_ts}"
+    );
+    assert!(
+        clean_ts.contains("const literal = `// @scope not.a.directive\n// @hash sha256:0000`;"),
+        "{clean_ts}"
+    );
+    assert!(
+        clean_ts.contains("    const ok = token.length > 0;\n"),
+        "{clean_ts}"
+    );
+    assert!(
+        clean_ts.contains("// Ordinary inline rationale stays intact."),
+        "{clean_ts}"
+    );
+    assert!(!clean_ts.contains("@ref"), "{clean_ts}");
+    assert!(!clean_ts.contains("@implements"), "{clean_ts}");
+
+    // Rust raw string literal preserved; `///` doc summary preserved
+    let clean_rs = fs::read_to_string(out_dir.join("src/snippet.rs")).unwrap();
+    assert!(
+        clean_rs.contains("/// Public doc summary remains intact."),
+        "{clean_rs}"
+    );
+    assert!(
+        clean_rs.contains("// @scope inside.raw.string"),
+        "{clean_rs}"
+    );
+    assert!(!clean_rs.contains("rs.snippet"), "{clean_rs}");
+
+    // Markdown DESIGN.md: HTML `<!-- @scope ... -->` stripped, fenced `# @scope fenced.example` kept
+    let clean_md = fs::read_to_string(out_dir.join("DESIGN.md")).unwrap();
+    assert!(!clean_md.contains("<!-- @scope"), "{clean_md}");
+    assert!(!clean_md.contains("<!-- @hash"), "{clean_md}");
+    assert!(clean_md.contains("# @scope fenced.example"), "{clean_md}");
+
+    // `.melaignore`-excluded `fixtures/sample.py` copied verbatim by default, stripped with `--all-files --force`
+    assert_eq!(
+        fs::read_to_string(out_dir.join("fixtures/sample.py")).unwrap(),
+        fixture_src
+    );
+
+    // Running `mela check` on `out_dir` (excluding `fixtures/` or after `--all-files`) sees 0 scopes & 0 refs
+    let res_all = run(
+        MELA,
+        &root,
+        &[
+            "--color",
+            "never",
+            "strip",
+            out_dir.to_str().unwrap(),
+            "--all-files",
+            "--force",
+        ],
+    );
+    assert!(res_all.status.success(), "{}", stderr(&res_all));
+    let clean_fixture = fs::read_to_string(out_dir.join("fixtures/sample.py")).unwrap();
+    assert_eq!(clean_fixture, "# Fixture comment.\ndef f(): pass\n");
+
+    let chk = run(MELA, &out_dir, &["--color", "never", "check", "--strict"]);
+    assert!(chk.status.success(), "{}", stderr(&chk));
+    assert!(
+        stdout(&chk).contains("0 scope(s), 0 reference(s)"),
+        "{}",
+        stdout(&chk)
+    );
+}
+
+#[test]
+fn strip_handles_safety_guards_bom_crlf_and_custom_prefix() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("custom");
+    fs::create_dir_all(root.join(".mela")).unwrap();
+    fs::write(
+        root.join(".mela/config.toml"),
+        "[annotation]\ntag_prefix = \"@mela:\"\n",
+    )
+    .unwrap();
+    // UTF-8 BOM + CRLF + custom `@mela:` prefix alongside non-mela `@scope` comment
+    fs::write(
+        root.join("app.py"),
+        "\u{feff}# @mela:scope app.main\r\n# @mela:hash sha256:1234567890abcdef\r\n# @scope other_tool_annotation\r\n# Keep Windows CRLF & BOM.\r\ndef main():\r\n    return 1\r\n",
+    )
+    .unwrap();
+
+    // Reject missing output dir & stripping into root itself (exit code 2)
+    let missing = run(MELA, &root, &["strip"]);
+    assert_eq!(missing.status.code(), Some(2));
+    let into_self = run(MELA, &root, &["strip", "-o", root.to_str().unwrap()]);
+    assert_eq!(into_self.status.code(), Some(2));
+
+    // Export inside a subdirectory of `root` (`root/dist-clean`) without infinite recursion!
+    let nested_out = root.join("dist-clean");
+    let ok = run(MELA, &root, &["strip", "-o", nested_out.to_str().unwrap()]);
+    assert!(ok.status.success(), "{}", stderr(&ok));
+
+    let exported = fs::read_to_string(nested_out.join("app.py")).unwrap();
+    assert_eq!(
+        exported,
+        "\u{feff}# @scope other_tool_annotation\r\n# Keep Windows CRLF & BOM.\r\ndef main():\r\n    return 1\r\n"
+    );
+
+    // Reject overwriting non-empty `nested_out` without `--force`
+    let conflict = run(MELA, &root, &["strip", "-o", nested_out.to_str().unwrap()]);
+    assert_eq!(conflict.status.code(), Some(2));
+}

@@ -2,6 +2,12 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Clean-Tree Directive Exporter (`mela strip` / `melao strip`, `src/strip.rs`, `src/cli.rs`)**: Added `mela strip -o <dir>` (`--all-files`, `--force`, `--no-gitignore`, `--format json`) to export a clean copy of any governed project with `.mela/`, `.melaignore`, and all Meta-lang comment directives (`@scope*`, `@hash`, `@ref*`, `@implements`, `@parent`, `@kind`, including custom `tag_prefix`) removed while preserving all ordinary comments, prose Intent text, JSDoc `@param` tags, string/raw-string/template literals, Markdown code fences, UTF-8 BOM, CRLF line endings, and file permissions.
+- **Unfiltered Standardized Steady-State Benchmarks (`benchmarks/standardize_telemetry.py`, `docs/BENCHMARKS.md`)**: Expanded the 3-arm Go/TypeScript matrix to 78 symmetric runs across 7 `GPT-6` and `Gemini 4` configurations, reconstructed exact per-turn native prefix-cache splits (`Ideal Fresh` / `Ideal Cache`) and unified Huber-standardized per-model latencies ($\widehat{T}_{\text{std}}$) across all 90 runs, and refactored benchmark visuals and tables to lead with 100% unfiltered whole-suite aggregates.
+
 ## [0.1.2] - 2026-11-16
 
 ### Added
