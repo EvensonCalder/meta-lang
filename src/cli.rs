@@ -1,11 +1,11 @@
 // @scope.file cli.dispatch
-// @hash sha256:5517f1576317981a
+// @hash sha256:1fd9b9d30a135052
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:1ccf8bada1f695c5
+// @ref default core.index sha256:e92c23b66d6a54c3
 // @ref default core.hash sha256:322bf7ce71f6c7d3
-// @ref default core.validator sha256:c3f37c9920be98c3
+// @ref default core.validator sha256:14d509c5f5e0de43
 // @ref default core.graph sha256:b3b02ac019c403cb
 // @ref default core.prompt sha256:a81ba480416820f8
 // @ref default render.dispatch sha256:7b979e602e73e21f
@@ -1110,6 +1110,7 @@ struct StatusReport {
     warning_count: usize,
     total_symbols: usize,
     scoped_symbols: usize,
+    file_scoped_symbols: usize,
     untracked_public_symbols: usize,
     untracked_private_symbols: usize,
     untracked_by_file: BTreeMap<String, Vec<UntrackedSymbolItem>>,
@@ -1143,6 +1144,7 @@ fn cmd_status(
         .collect();
 
     let mut scoped_symbols = 0usize;
+    let mut file_scoped_symbols = 0usize;
     let mut untracked_public = 0usize;
     let mut untracked_private = 0usize;
     let mut untracked_by_file: BTreeMap<String, Vec<UntrackedSymbolItem>> = BTreeMap::new();
@@ -1174,6 +1176,39 @@ fn cmd_status(
                 && s.span.start_line <= sym.start_line
                 && s.span.end_line >= sym.end_line
         });
+        if governed_by_file_scope {
+            file_scoped_symbols += 1;
+            if all_symbols {
+                untracked_by_file
+                    .entry(sym.file.clone())
+                    .or_default()
+                    .push(UntrackedSymbolItem {
+                        name: sym.name.clone(),
+                        kind: sym.kind.clone(),
+                        is_public: sym.is_public,
+                        line: sym.start_line,
+                        governed_by_file_scope: true,
+                    });
+            }
+            continue;
+        }
+
+        // Constants are indexed for `mela search`, not as standalone scope onboarding targets
+        if sym.kind == "const" {
+            if all_symbols {
+                untracked_by_file
+                    .entry(sym.file.clone())
+                    .or_default()
+                    .push(UntrackedSymbolItem {
+                        name: sym.name.clone(),
+                        kind: sym.kind.clone(),
+                        is_public: sym.is_public,
+                        line: sym.start_line,
+                        governed_by_file_scope: false,
+                    });
+            }
+            continue;
+        }
 
         if sym.is_public {
             untracked_public += 1;
@@ -1190,7 +1225,7 @@ fn cmd_status(
                     kind: sym.kind.clone(),
                     is_public: sym.is_public,
                     line: sym.start_line,
-                    governed_by_file_scope,
+                    governed_by_file_scope: false,
                 });
         }
     }
@@ -1217,6 +1252,7 @@ fn cmd_status(
         warning_count: check.warning_count,
         total_symbols: index.symbols.len(),
         scoped_symbols,
+        file_scoped_symbols,
         untracked_public_symbols: untracked_public,
         untracked_private_symbols: untracked_private,
         untracked_by_file,
@@ -1264,12 +1300,22 @@ fn cmd_status(
                 report.reference_count,
                 report.stale_references
             );
-            outln!(
-                "Symbols:    {} directly scoped | {} public untracked, {} internal untracked",
-                report.scoped_symbols,
-                report.untracked_public_symbols,
-                report.untracked_private_symbols
-            );
+            if report.file_scoped_symbols > 0 {
+                outln!(
+                    "Symbols:    {} directly scoped, {} in file/module scopes | {} public untracked, {} internal untracked",
+                    report.scoped_symbols,
+                    report.file_scoped_symbols,
+                    report.untracked_public_symbols,
+                    report.untracked_private_symbols
+                );
+            } else {
+                outln!(
+                    "Symbols:    {} directly scoped | {} public untracked, {} internal untracked",
+                    report.scoped_symbols,
+                    report.untracked_public_symbols,
+                    report.untracked_private_symbols
+                );
+            }
 
             if show_untracked || all_symbols {
                 if report.untracked_by_file.is_empty() {

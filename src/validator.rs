@@ -1,9 +1,10 @@
 // @scope.file core.validator
-// @hash sha256:c3f37c9920be98c3
+// @hash sha256:14d509c5f5e0de43
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:1ccf8bada1f695c5
+// @ref default core.external sha256:5337921a5c4aff6a
+// @ref default core.index sha256:e92c23b66d6a54c3
 // @ref default core.model sha256:2582de1523e27248
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 
@@ -917,6 +918,7 @@ impl<'a> FileSymbols<'a> {
 struct CandidateInfo {
     is_method: bool,
     owner: Option<String>,
+    receiver: Option<String>,
     container_base: Option<String>,
     /// Normalized module/type/package names a qualifier may use to address this Scope.
     names: HashSet<String>,
@@ -927,6 +929,31 @@ fn norm_ident(s: &str) -> String {
         .filter(|c| !matches!(c, '_' | '-'))
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+fn push_owner_words(raw_names: &mut Vec<String>, owner: &str) {
+    let chars: Vec<char> = owner.chars().collect();
+    let mut start = 0usize;
+    for i in 1..chars.len() {
+        let prev = chars[i - 1];
+        let curr = chars[i];
+        let next_is_lower = chars.get(i + 1).is_some_and(|c| c.is_lowercase());
+        if (prev.is_lowercase() && curr.is_uppercase())
+            || (prev.is_uppercase() && curr.is_uppercase() && next_is_lower)
+        {
+            let word: String = chars[start..i].iter().collect();
+            if word.len() >= 3 {
+                raw_names.push(word);
+            }
+            start = i;
+        }
+    }
+    if start > 0 && start < chars.len() {
+        let word: String = chars[start..].iter().collect();
+        if word.len() >= 3 {
+            raw_names.push(word);
+        }
+    }
 }
 
 fn strip_call_and_index_args(s: &str) -> String {
@@ -981,6 +1008,7 @@ impl CandidateInfo {
         let owner = symbol
             .and_then(|sym| sym.owner.clone())
             .or_else(|| container_base.clone());
+        let receiver = symbol.and_then(|sym| sym.receiver.clone());
         let mut raw_names: Vec<String> = scope.id.split('.').map(str::to_string).collect();
         raw_names.pop();
         let file_name = scope
@@ -994,12 +1022,16 @@ impl CandidateInfo {
         if !(is_method && owner.is_some()) {
             push_module_dir_name(&mut raw_names, &scope.span.file, file_stem);
         }
-        raw_names.extend(owner.clone());
+        if let Some(ref own) = owner {
+            raw_names.push(own.clone());
+            push_owner_words(&mut raw_names, own);
+        }
         raw_names.extend(namespace.cloned());
         let names = raw_names.iter().map(|n| norm_ident(n)).collect();
         CandidateInfo {
             is_method,
             owner,
+            receiver,
             container_base,
             names,
         }
@@ -1016,15 +1048,29 @@ impl CandidateInfo {
             .container_of(sym)
             .map(|c| type_base_name(&c.name).to_string());
         let owner = sym.owner.clone().or_else(|| container_base.clone());
+        let receiver = sym.receiver.clone();
+        let file_name = scope
+            .span
+            .file
+            .rsplit('/')
+            .next()
+            .unwrap_or(&scope.span.file);
+        let file_stem = file_name.split('.').next().unwrap_or(file_name);
         if is_method {
             if !matches!(sym.kind.as_str(), "fn" | "method") {
                 return None;
             }
             let owner_name = owner.as_ref()?;
-            let names = HashSet::from([norm_ident(owner_name)]);
+            let mut raw_names: Vec<String> = scope.id.split('.').map(str::to_string).collect();
+            raw_names.push(file_stem.to_string());
+            raw_names.push(owner_name.clone());
+            push_owner_words(&mut raw_names, owner_name);
+            raw_names.extend(namespace.cloned());
+            let names = raw_names.iter().map(|n| norm_ident(n)).collect();
             return Some(CandidateInfo {
                 is_method: true,
                 owner,
+                receiver,
                 container_base,
                 names,
             });
@@ -1033,13 +1079,6 @@ impl CandidateInfo {
             return None;
         }
         let mut raw_names: Vec<String> = scope.id.split('.').map(str::to_string).collect();
-        let file_name = scope
-            .span
-            .file
-            .rsplit('/')
-            .next()
-            .unwrap_or(&scope.span.file);
-        let file_stem = file_name.split('.').next().unwrap_or(file_name);
         raw_names.push(file_stem.to_string());
         push_module_dir_name(&mut raw_names, &scope.span.file, file_stem);
         raw_names.extend(namespace.cloned());
@@ -1047,6 +1086,7 @@ impl CandidateInfo {
         Some(CandidateInfo {
             is_method: false,
             owner: None,
+            receiver: None,
             container_base: None,
             names,
         })
@@ -1054,7 +1094,18 @@ impl CandidateInfo {
 
     fn addressed_by(&self, qualifier_seg: &str) -> bool {
         let n = norm_ident(qualifier_seg);
-        !n.is_empty() && self.names.contains(&n)
+        if n.is_empty() {
+            return false;
+        }
+        if self.names.contains(&n) {
+            return true;
+        }
+        if n.len() >= 3 {
+            return self.names.iter().any(|cand| {
+                cand.len() >= 5 && (cand.starts_with(&n) || n.starts_with(cand.as_str()))
+            });
+        }
+        false
     }
 }
 
@@ -1344,11 +1395,35 @@ fn check_ast_calls(
                         !(is_rs_dot_call && c.scope.span.file.ends_with(".rs") && !c.info.is_method)
                     })
                     .collect();
-                let matched: Vec<&Scope> = eligible
+                let mut matched: Vec<&Scope> = eligible
                     .iter()
                     .filter(|c| c.info.addressed_by(last_seg))
                     .map(|c| c.scope)
                     .collect();
+                if matched.is_empty() && call.file.ends_with(".go") {
+                    let norm_seg = norm_ident(last_seg);
+                    if !norm_seg.is_empty() {
+                        let by_recv: Vec<&CandidateEntry<'_>> = eligible
+                            .iter()
+                            .copied()
+                            .filter(|c| {
+                                c.info.is_method
+                                    && parent_dir(&c.scope.span.file) == parent_dir(&call.file)
+                                    && c.info
+                                        .receiver
+                                        .as_deref()
+                                        .is_some_and(|r| norm_ident(r) == norm_seg)
+                            })
+                            .collect();
+                        let owners: HashSet<&str> = by_recv
+                            .iter()
+                            .filter_map(|c| c.info.owner.as_deref())
+                            .collect();
+                        if owners.len() == 1 {
+                            matched = by_recv.into_iter().map(|c| c.scope).collect();
+                        }
+                    }
+                }
                 if matched.is_empty() {
                     receiver_unmatched = true;
                     eligible.into_iter().map(|c| c.scope).collect()

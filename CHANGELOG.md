@@ -2,11 +2,20 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
-## [Unreleased]
+## [0.1.3] - 2026-11-16
 
 ### Added
 - **Clean-Tree Directive Exporter (`mela strip` / `melao strip`, `src/strip.rs`, `src/cli.rs`)**: Added `mela strip -o <dir>` (`--all-files`, `--force`, `--no-gitignore`, `--format json`) to export a clean copy of any governed project with `.mela/`, `.melaignore`, and all Meta-lang comment directives (`@scope*`, `@hash`, `@ref*`, `@implements`, `@parent`, `@kind`, including custom `tag_prefix`) removed while preserving all ordinary comments, prose Intent text, JSDoc `@param` tags, string/raw-string/template literals, Markdown code fences, UTF-8 BOM, CRLF line endings, and file permissions.
 - **Unfiltered Standardized Steady-State Benchmarks (`benchmarks/standardize_telemetry.py`, `docs/BENCHMARKS.md`)**: Expanded the 3-arm Go/TypeScript matrix to 78 symmetric runs across 7 `GPT-6` and `Gemini 4` configurations, reconstructed exact per-turn native prefix-cache splits (`Ideal Fresh` / `Ideal Cache`) and unified Huber-standardized per-model latencies ($\widehat{T}_{\text{std}}$) across all 90 runs, and refactored benchmark visuals and tables to lead with 100% unfiltered whole-suite aggregates.
+- **Auto-Generated File Header Detection (`src/index.rs`)**: Files without `@scope` declarations whose first 25 lines contain standard code-generator banners (`// Code generated ... DO NOT EDIT.`, `AUTO-GENERATED ... DO NOT EDIT`, or standalone `@generated` directives) are automatically recorded as `ignored_files`, preventing generated catalogs (e.g., 5,000+ line i18n bundles) from flooding `mela status --untracked` or `require_fn_scope`.
+- **Go Subpackage, Short-Name & Toolchain `go.mod` Verification (`src/external.rs`)**: Enhanced `ExternalDepsIndex::verify` and `parse_go_mod` to resolve Go subpackage imports (e.g., `github.com/egoist/mygo/ui@0.9.1`), short module tail names (`mygo@0.9.1`), major-version `/v2+` aliases, and the `go <ver>` toolchain directive against `go.mod`.
+
+### Fixed
+- **Binary & Media Asset Exclusion Before Indexing (`src/index.rs`)**: Filtered known binary/media/archive/font/database extensions during filesystem traversal and excluded NUL-byte/non-UTF-8 files before incrementing `scanned_files` and `scanned_by_ext`.
+- **Go `*_test.go` Symbol Visibility (`src/adapter/treesitter.rs`)**: Marked symbols declared inside Go `*_test.go` files as non-public (`is_public = false`) to match Go package export rules, preventing `Test*` / `Benchmark*` / `Example*` functions from polluting `mela status --untracked` and `require_fn_scope = "public"`.
+- **`mela status` File-Scope & Constant Accounting (`src/cli.rs`)**: Tracked `file_scoped_symbols` separately from `untracked_public_symbols` / `untracked_private_symbols` and excluded `const` symbols from untracked onboarding counts unless `--all-symbols` is requested.
+- **Go Receiver, CamelCase Owner & Prefix Qualifier Call Resolution (`src/validator.rs`)**: Populated whole-file and function-level method `CandidateInfo` with scope segments, file stems, camelCase owner sub-words (e.g., `ServerRunner` -> `runner`), ≥3-char prefix matching against ≥5-char candidate names (`cli` <-> `client`, `indexer` <-> `index`), and same-package Go method receiver variable resolution (`m.pollLoop()`).
+- **Updated Dependencies (`Cargo.toml`, `.github/workflows/ci.yml`)**: Upgraded `sha2` (`0.11`), `toml` (`1.2`), `tree-sitter` (`0.27`), `tree-sitter-go` (`0.25`), `tree-sitter-javascript` (`0.25`), `tree-sitter-python` (`0.25`), `tree-sitter-rust` (`0.24`), `tempfile` (`3.27`), and `actions/checkout@v7`.
 
 ## [0.1.2] - 2026-11-16
 

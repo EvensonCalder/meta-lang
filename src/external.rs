@@ -1,5 +1,5 @@
 // @scope.file core.external
-// @hash sha256:e557388d852dd6c1
+// @hash sha256:5337921a5c4aff6a
 // @implements spec.architecture sha256:3a03da38dcefa943
 // Parses Cargo, Python, Node, and Go manifests/lockfiles to verify `@ref pkg@ver`.
 
@@ -93,7 +93,17 @@ impl ExternalDepsIndex {
         declared_ver: &str,
     ) -> Result<Option<String>, (String, String)> {
         let key = normalize_pkg_key(pkg);
-        let Some(entries) = self.packages.get(&key) else {
+        let entries = self.packages.get(&key).or_else(|| {
+            let mut prefix = key.as_str();
+            while let Some((parent, _)) = prefix.rsplit_once('/') {
+                if let Some(found) = self.packages.get(parent) {
+                    return Some(found);
+                }
+                prefix = parent;
+            }
+            None
+        });
+        let Some(entries) = entries else {
             return Ok(None);
         };
         let decl = clean_version_spec(declared_ver);
@@ -501,11 +511,23 @@ fn parse_pyproject_toml(text: &str, idx: &mut ExternalDepsIndex) {
     }
 }
 
+fn is_go_major_suffix(seg: &str) -> bool {
+    seg.strip_prefix('v')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn parse_go_mod(text: &str, idx: &mut ExternalDepsIndex) {
     let mut in_require = false;
     for raw_line in text.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
         if line.is_empty() {
+            continue;
+        }
+        if !in_require && let Some(rest) = line.strip_prefix("go ") {
+            let ver = rest.split_whitespace().next().unwrap_or("");
+            if !ver.is_empty() {
+                idx.add("go", ver, "go.mod");
+            }
             continue;
         }
         if line.starts_with("require (") || line == "require(" {
@@ -526,6 +548,18 @@ fn parse_go_mod(text: &str, idx: &mut ExternalDepsIndex) {
         let mut parts = body.split_whitespace();
         if let (Some(pkg), Some(ver)) = (parts.next(), parts.next()) {
             idx.add(pkg, ver, "go.mod");
+            let base_mod = match pkg.rsplit_once('/') {
+                Some((parent, tail)) if is_go_major_suffix(tail) => {
+                    idx.add(parent, ver, "go.mod");
+                    parent
+                }
+                _ => pkg,
+            };
+            if let Some((_, short_name)) = base_mod.rsplit_once('/')
+                && !short_name.is_empty()
+            {
+                idx.add(short_name, ver, "go.mod");
+            }
         }
     }
 }

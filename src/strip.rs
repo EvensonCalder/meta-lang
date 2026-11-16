@@ -3,7 +3,7 @@
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:1ccf8bada1f695c5
+// @ref default core.index sha256:e92c23b66d6a54c3
 // @ref default core.scanner sha256:5771b2461bf166f8
 // @ref default adapter.zero sha256:1011ec507475c9b4
 // Clean-tree exporter (`mela strip` / `melao strip`) that removes Meta-lang directives while preserving all ordinary comments, strings, and project files.

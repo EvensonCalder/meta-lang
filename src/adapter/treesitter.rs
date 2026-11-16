@@ -1,5 +1,5 @@
 // @scope.file adapter.treesitter
-// @hash sha256:afbfee60c7527a62
+// @hash sha256:a2ae7b2cc2cf3547
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default adapter.zero sha256:1011ec507475c9b4
 // @ref default core.model sha256:2582de1523e27248
@@ -484,17 +484,19 @@ fn extract_go_node(
     lines: &[LineSlice<'_>],
     out: &mut AdapterAnalysis,
 ) {
+    let is_test_file = rel_path.ends_with("_test.go");
     let k = node.kind();
     match k {
         "function_declaration" | "method_declaration" => {
             let (receiver, owner) = go_receiver(node, src);
             if let Some(name_node) = node.child_by_field_name("name") {
                 let name = node_text(name_node, src).to_string();
-                let is_pub = name
-                    .chars()
-                    .next()
-                    .map(|c| c.is_ascii_uppercase())
-                    .unwrap_or(false);
+                let is_pub = !is_test_file
+                    && name
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_uppercase())
+                        .unwrap_or(false);
                 let start_line = node.start_position().row + 1;
                 let end_line = node_end_line_1based(node);
                 out.symbols.push(AstSymbol {
@@ -526,11 +528,12 @@ fn extract_go_node(
                     });
                     if let Some(name_node) = name_node {
                         let name = node_text(name_node, src).to_string();
-                        let is_pub = name
-                            .chars()
-                            .next()
-                            .map(|ch| ch.is_ascii_uppercase())
-                            .unwrap_or(false);
+                        let is_pub = !is_test_file
+                            && name
+                                .chars()
+                                .next()
+                                .map(|ch| ch.is_ascii_uppercase())
+                                .unwrap_or(false);
                         let is_grouped = ch.start_position().row > node.start_position().row
                             || node_end_line_1based(ch) < node_end_line_1based(node);
                         let span_node = if is_grouped { ch } else { node };
@@ -573,10 +576,11 @@ fn extract_go_node(
                         if name.is_empty() || name == "_" {
                             continue;
                         }
-                        let is_pub = name
-                            .chars()
-                            .next()
-                            .is_some_and(|ch| ch.is_ascii_uppercase());
+                        let is_pub = !is_test_file
+                            && name
+                                .chars()
+                                .next()
+                                .is_some_and(|ch| ch.is_ascii_uppercase());
                         out.symbols.push(AstSymbol {
                             name,
                             kind: "const".to_string(),
