@@ -1,5 +1,5 @@
 // @scope.file core.index
-// @hash sha256:e92c23b66d6a54c3
+// @hash sha256:7638ba10a5dc72f9
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
@@ -844,22 +844,6 @@ fn static_include_roots(root: &Path, include_patterns: &[String]) -> Option<Vec<
     Some(roots)
 }
 
-fn build_root_ignore_matcher(root: &Path) -> Option<ignore::gitignore::Gitignore> {
-    let gitignore = root.join(".gitignore");
-    let melaignore = root.join(".melaignore");
-    if !gitignore.is_file() && !melaignore.is_file() {
-        return None;
-    }
-    let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
-    if gitignore.is_file() {
-        let _ = builder.add(gitignore);
-    }
-    if melaignore.is_file() {
-        let _ = builder.add(melaignore);
-    }
-    builder.build().ok()
-}
-
 fn collect_files(
     root: &Path,
     filter_paths: &[PathBuf],
@@ -868,19 +852,10 @@ fn collect_files(
     include: Option<&GlobSet>,
     include_patterns: &[String],
 ) -> Vec<PathBuf> {
-    let targets: Vec<PathBuf> = if filter_paths.is_empty() {
-        static_include_roots(root, include_patterns).unwrap_or_else(|| vec![root.to_path_buf()])
+    let targets = if filter_paths.is_empty() {
+        static_include_roots(root, include_patterns)
     } else {
-        filter_paths
-            .iter()
-            .map(|p| {
-                if p.is_absolute() {
-                    p.clone()
-                } else {
-                    root.join(p)
-                }
-            })
-            .collect()
+        Some(filter_paths.iter().map(|path| root.join(path)).collect())
     };
 
     let explicit_hidden = filter_paths.iter().any(|p| {
@@ -896,85 +871,53 @@ fn collect_files(
                 .any(|seg| seg.starts_with('.') && seg != "." && seg != "..")
         });
 
-    let root_ignore = build_root_ignore_matcher(root);
+    let root_buf = root.to_path_buf();
+    let dir_pruner = exclude_dirs.clone();
+    let mut walk = WalkBuilder::new(root);
+    walk.current_dir(root)
+        .hidden(false)
+        .parents(false)
+        .require_git(false)
+        .add_custom_ignore_filename(".melaignore");
+    walk.filter_entry(move |entry| {
+        let path = entry.path();
+        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        if targets.as_ref().is_some_and(|targets| {
+            !targets
+                .iter()
+                .any(|target| path.starts_with(target) || (is_dir && target.starts_with(path)))
+        }) {
+            return false;
+        }
+        if entry.depth() > 0
+            && !allow_hidden
+            && entry.file_name().as_encoded_bytes().starts_with(b".")
+        {
+            return false;
+        }
+        if is_dir {
+            let rel = to_rel_slash_path(&root_buf, path);
+            return rel != ".git" && rel != ".mela" && !dir_pruner.is_match(&rel);
+        }
+        true
+    });
+
     let mut out = Vec::new();
-    for target in targets {
-        if target.is_file() {
-            if is_known_binary_path(&target) {
-                continue;
-            }
-            let rel = to_rel_slash_path(root, &target);
-            let ignored = root_ignore.as_ref().is_some_and(|gi| {
-                gi.matched_path_or_any_parents(root.join(&rel), false)
-                    .is_ignore()
-            });
-            if !ignored && !exclude.is_match(&rel) && include.is_none_or(|inc| inc.is_match(&rel)) {
-                out.push(target);
-            }
+    for entry in walk.build().flatten() {
+        let path = entry.path();
+        if !path.is_file() || is_known_binary_path(path) {
             continue;
         }
-        if !target.exists() {
+        let rel = to_rel_slash_path(root, path);
+        if matches!(rel.as_str(), ".melaignore" | ".gitignore")
+            || exclude.is_match(&rel)
+            || include.is_some_and(|include| !include.is_match(&rel))
+        {
             continue;
         }
-        let root_buf = root.to_path_buf();
-        let dir_pruner = exclude_dirs.clone();
-        let mut wb = WalkBuilder::new(&target);
-        wb.current_dir(root)
-            .hidden(false)
-            .parents(false)
-            .git_ignore(true)
-            .git_exclude(true)
-            .add_custom_ignore_filename(".melaignore");
-        let root_gitignore = root.join(".gitignore");
-        if root_gitignore.is_file() {
-            let _ = wb.add_ignore(root_gitignore);
-        }
-        let root_melaignore = root.join(".melaignore");
-        if root_melaignore.is_file() {
-            let _ = wb.add_ignore(root_melaignore);
-        }
-        wb.filter_entry(move |entry| {
-            let p = entry.path();
-            if entry.depth() > 0
-                && !allow_hidden
-                && entry.file_name().as_encoded_bytes().starts_with(b".")
-            {
-                return false;
-            }
-            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                let rel = to_rel_slash_path(&root_buf, p);
-                if rel == ".git" || rel == ".mela" || dir_pruner.is_match(&rel) {
-                    return false;
-                }
-            }
-            true
-        });
-        for entry in wb.build().flatten() {
-            let p = entry.path();
-            if !p.is_file() || is_known_binary_path(p) {
-                continue;
-            }
-            let rel = to_rel_slash_path(root, p);
-            if rel.starts_with(".git/")
-                || rel.starts_with(".mela/")
-                || rel == ".melaignore"
-                || rel == ".gitignore"
-            {
-                continue;
-            }
-            if exclude.is_match(&rel) {
-                continue;
-            }
-            if let Some(inc) = include
-                && !inc.is_match(&rel)
-            {
-                continue;
-            }
-            out.push(p.to_path_buf());
-        }
+        out.push(path.to_path_buf());
     }
     out.sort();
-    out.dedup();
     out
 }
 

@@ -4,7 +4,7 @@
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.external sha256:5337921a5c4aff6a
-// @ref default core.index sha256:e92c23b66d6a54c3
+// @ref default core.index sha256:7638ba10a5dc72f9
 // @ref default core.model sha256:2582de1523e27248
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 

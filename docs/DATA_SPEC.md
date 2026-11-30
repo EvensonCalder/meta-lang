@@ -53,6 +53,8 @@ cli = "0.1.3"
 | `[graph]` | `default_depth`, `detect_scc` | `3`, `true` | Traversal depth and Tarjan SCC cycle grouping |
 | `[prompt]` | `file`, `focus_areas`, `extra_rules` | `".mela/prompt.md"` | Custom project rules injected into `mela prompt` |
 
+All scans apply `.melaignore` and `.gitignore` from the workspace root through the file's parent, including when an include glob names a file directly or a focused check selects a nested directory.
+
 ---
 
 ## 4. `.mela/cache.json` & JSON CLI Contracts (`data_spec = "0.1"`)

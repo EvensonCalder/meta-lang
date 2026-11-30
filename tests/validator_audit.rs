@@ -604,6 +604,47 @@ def caller() -> int:
 }
 
 #[test]
+fn nested_ignore_rules_apply_to_includes_and_focused_paths() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(root.join("app/.gitignore"), "src/git_fixture.ts\n").unwrap();
+    fs::write(root.join("app/.melaignore"), "src/mela_fixture.ts\n").unwrap();
+    for name in ["git_fixture", "mela_fixture", "production"] {
+        fs::write(
+            root.join(format!("app/src/{name}.ts")),
+            format!("// @scope.file {name}\n// Scan fixture.\nexport const value = 1\n"),
+        )
+        .unwrap();
+    }
+    let ignored_file = PathBuf::from("app/src/mela_fixture.ts");
+    let focused_dir = PathBuf::from("app/src");
+    let mut cfg = MelaConfig::default();
+    for include in [
+        vec![],
+        vec!["app/src/*.ts".into()],
+        vec![
+            "app/src/git_fixture.ts".into(),
+            "app/src/mela_fixture.ts".into(),
+            "app/src/production.ts".into(),
+        ],
+    ] {
+        cfg.project.include = include;
+        for focus in [&[][..], std::slice::from_ref(&focused_dir)] {
+            let index = ProjectIndex::build(root, focus, &cfg).unwrap();
+            assert_eq!(
+                index.scopes.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["production"],
+                "include: {:?}, focus: {focus:?}",
+                cfg.project.include
+            );
+        }
+        let index = ProjectIndex::build(root, std::slice::from_ref(&ignored_file), &cfg).unwrap();
+        assert!(index.focus_files.unwrap().is_empty());
+    }
+}
+
+#[test]
 fn parent_existence_parent_cycles_and_implements_cycles_are_reported() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
