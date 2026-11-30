@@ -1,11 +1,12 @@
 [package]
 name = "meta-lang"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
+rust-version = "1.91"
 description = "AI-native, language-agnostic code intent and dependency tracking system (mela / melao)"
 license = "Apache-2.0"
 readme = "README.md"
-repository = "https://git.yakyu.me/evenson/meta-lang"
+repository = "https://github.com/EvensonCalder/meta-lang"
 keywords = ["ai", "code-intelligence", "architecture", "dependency-graph", "tree-sitter"]
 categories = ["command-line-utilities", "development-tools"]
 default-run = "mela"
@@ -32,7 +33,6 @@ regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
-thiserror = "2.0"
 toml = "1.2"
 tree-sitter = { version = "0.27", optional = true }
 tree-sitter-go = { version = "0.25", optional = true }

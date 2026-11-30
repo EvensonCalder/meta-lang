@@ -2,6 +2,12 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [0.1.4] - 2026-11-30
+
+- Apply ancestor `.gitignore` and `.melaignore` rules consistently to includes and focused checks while pruning unrelated directories.
+- Refresh the lockfile, remove an unused dependency, and declare Rust 1.91 as the minimum supported toolchain.
+- Build and publish both binaries with SHA-256 checksums for Linux, macOS, and Windows on x86-64 and ARM64 through GitHub Actions.
+
 ## [0.1.3] - 2026-11-16
 
 ### Added

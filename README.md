@@ -2,7 +2,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Spec](https://img.shields.io/badge/Spec-0.1-2563eb.svg)](docs/SPEC.md)
-[![CLI](https://img.shields.io/badge/CLI-v0.1.3-0f766e.svg)](CHANGELOG.md)
+[![CLI](https://img.shields.io/github/v/release/EvensonCalder/meta-lang)](https://github.com/EvensonCalder/meta-lang/releases)
 
 **Meta-lang** is an AI-native, language-agnostic **code annotation specification and architecture context system** that helps AI coding agents and engineers preserve **design intent** and track **cross-module dependency contracts** directly inside ordinary source comments—paired with fast, near-zero-overhead companion tools (`mela` and `melao`) for deterministic verification and graph queries.
 
@@ -55,10 +55,16 @@ Meta-lang's companion tooling ships as two binaries from the same crate, reflect
 
 ## Getting Started
 
-Build from source with Cargo (`Rust 1.85+`) and initialize either a new project or a selected slice of an existing repository:
+Download `mela` and `melao` for Linux, macOS, or Windows from
+[GitHub Releases](https://github.com/EvensonCalder/meta-lang/releases). Choose
+the archive matching your operating system and CPU, verify it against
+`SHA256SUMS`, and extract the binaries somewhere on your `PATH`.
+
+To build from source, use Rust 1.91 or newer. Initialize a workspace or
+adopt a selected slice of an existing repository.
 
 ```bash
-cargo install --path .                                    # Installs `mela` and `melao`
+cargo install --locked --path .                           # Installs `mela` and `melao`
 mela init --ignore tests/ --ignore docs/                  # Creates `.mela/` & `.melaignore`
 mela prompt --bootstrap                                   # Prints incremental onboarding guide for AI agents
 ```

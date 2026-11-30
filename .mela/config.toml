@@ -4,7 +4,7 @@
 [versions]
 annotation_spec = "0.1"
 data_spec = "0.1"
-cli = "0.1.3"
+cli = "0.1.4"
 
 [project]
 name = "meta-lang"
