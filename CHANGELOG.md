@@ -2,6 +2,13 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [0.1.5] - 2026-12-01
+
+- Make scope discovery deterministic and avoid quadratic path matching during index construction.
+- Expand regression coverage for CLI queries, scope hashing, and validation across both adapters.
+- Publish complete, checksummed archives for six targets from GitHub-verified signed tags.
+- Update `sha2` to 0.11.3.
+
 ## [0.1.4] - 2026-11-30
 
 - Apply ancestor `.gitignore` and `.melaignore` rules consistently to includes and focused checks while pruning unrelated directories.
