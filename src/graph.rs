@@ -2,7 +2,7 @@
 // @hash sha256:b3b02ac019c403cb
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:7638ba10a5dc72f9
+// @ref default core.index sha256:cb298b1ca14bc77d
 // @ref default core.model sha256:2582de1523e27248
 // Tarjan SCC cycle detector, bidirectional navigator, and token-budgeted context builder.
 

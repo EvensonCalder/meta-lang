@@ -220,6 +220,166 @@ fn root_flag_is_normalized_before_printing() {
 }
 
 #[test]
+fn strict_check_uses_workspace_ignores_without_machine_local_git_excludes() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join(".git/info")).unwrap();
+    fs::write(root.join(".git/info/exclude"), "local.py\n").unwrap();
+    fs::write(root.join("src/.gitignore"), "git.py\n").unwrap();
+    fs::write(root.join("src/.melaignore"), "mela.py\n").unwrap();
+    fs::write(root.join("src/.ignore"), "tool.py\n").unwrap();
+    let git_config = tmp.path().join("gitconfig");
+    fs::write(&git_config, "[core]\nexcludesFile = ~/global-ignore\n").unwrap();
+    fs::write(tmp.path().join("global-ignore"), "global.py\n").unwrap();
+
+    for name in ["local", "global", "git", "mela", "tool"] {
+        fs::write(
+            root.join(format!("src/{name}.py")),
+            format!("# @scope.file {name}\n# @hash pending\n# Example value.\nVALUE = 1\n"),
+        )
+        .unwrap();
+    }
+    let out = Command::new(MELA)
+        .current_dir(&root)
+        .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
+        .env("GIT_CONFIG_GLOBAL", git_config)
+        .args(["check", "--strict", "--format", "json", "src"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["scanned_files"], 2, "{report}");
+    let files: Vec<_> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["src/global.py", "src/local.py"]);
+}
+
+#[test]
+fn strict_check_reports_invalid_workspace_ignore_rules() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("sample.py"), "VALUE = 1\n").unwrap();
+    fs::write(tmp.path().join(".melaignore"), "{bad,rule\n").unwrap();
+    let args = ["check", "--strict"];
+    let outside = run(MELA, &root, &args);
+    assert!(outside.status.success(), "{}", stderr(&outside));
+
+    fs::write(root.join(".melaignore"), "{bad,rule\n").unwrap();
+    let inside = run(MELA, &root, &args);
+    assert_eq!(inside.status.code(), Some(2), "{}", stdout(&inside));
+    assert!(
+        stderr(&inside).contains("failed to load ignore rules"),
+        "{}",
+        stderr(&inside)
+    );
+    assert!(
+        stderr(&inside).contains(".melaignore"),
+        "{}",
+        stderr(&inside)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_check_fails_on_read_and_walk_errors_for_included_sources() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let private_dir = root.join("src/private");
+    fs::create_dir_all(&private_dir).unwrap();
+    fs::create_dir(root.join(".mela")).unwrap();
+    let config = root.join(".mela/config.toml");
+    fs::write(
+        &config,
+        "[project]\ninclude = [\"src/private/bad.py\", \"other/*.py\"]\n",
+    )
+    .unwrap();
+    let private_file = private_dir.join("bad.py");
+    fs::write(
+        &private_file,
+        "# @scope.file bad\n# @hash pending\n# Example value.\nVALUE = 1\n",
+    )
+    .unwrap();
+    fs::create_dir(root.join("other")).unwrap();
+    for number in 0..4 {
+        fs::write(
+            root.join(format!("other/regular{number}.py")),
+            "VALUE = 1\n",
+        )
+        .unwrap();
+    }
+
+    fs::set_permissions(&private_file, fs::Permissions::from_mode(0o000)).unwrap();
+    let can_read = fs::File::open(&private_file).is_ok();
+    let read = run(MELA, root, &["check", "--strict", "src/private/bad.py"]);
+    fs::set_permissions(&private_file, fs::Permissions::from_mode(0o644)).unwrap();
+    if can_read {
+        return;
+    }
+
+    fs::set_permissions(&private_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let walk = run(MELA, root, &["check", "--strict"]);
+    fs::write(root.join("src/.melaignore"), "private/\n").unwrap();
+    let ignored = run(MELA, root, &["check", "--strict", "--format", "json"]);
+    fs::set_permissions(&private_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(read.status.code(), Some(2), "{}", stdout(&read));
+    assert!(
+        stderr(&read).contains("failed to read"),
+        "{}",
+        stderr(&read)
+    );
+    assert!(
+        stderr(&read).contains("src/private/bad.py"),
+        "{}",
+        stderr(&read)
+    );
+    assert_eq!(walk.status.code(), Some(2), "{}", stdout(&walk));
+    assert!(
+        stderr(&walk).contains("failed to walk"),
+        "{}",
+        stderr(&walk)
+    );
+    assert!(stderr(&walk).contains("src/private"), "{}", stderr(&walk));
+    assert!(ignored.status.success(), "{}", stderr(&ignored));
+    let report: serde_json::Value = serde_json::from_slice(&ignored.stdout).unwrap();
+    assert_eq!(report["scanned_files"], 4, "{report}");
+}
+
+#[test]
+fn focused_check_reports_duplicate_identity_on_either_declaration() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let source = "# @scope.file collision\n# Example value.\nVALUE = 1\n";
+    fs::write(root.join("a.py"), source).unwrap();
+    write_all_scope_hashes(root, &MelaConfig::default());
+    fs::write(root.join("z.py"), source).unwrap();
+
+    for (selected, other) in [("a.py", "z.py"), ("z.py", "a.py")] {
+        let out = run(
+            MELA,
+            root,
+            &["check", "--strict", "--format", "json", selected],
+        );
+        assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        assert_eq!(diagnostics[0]["code"], "DUPLICATE_SCOPE_ID");
+        assert_eq!(diagnostics[0]["file"], selected);
+        assert!(diagnostics[0]["message"].as_str().unwrap().contains(other));
+    }
+}
+
+#[test]
 fn check_paths_resolve_from_cwd_and_reject_missing_or_outside_paths() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("proj");

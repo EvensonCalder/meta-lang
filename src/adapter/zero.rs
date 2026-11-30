@@ -1,5 +1,5 @@
 // @scope.file adapter.zero
-// @hash sha256:1011ec507475c9b4
+// @hash sha256:c0e38750a69a090d
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default core.scanner sha256:5771b2461bf166f8
 // Language-agnostic `melao` fallback block resolver without Tree-sitter grammars.
@@ -76,7 +76,7 @@ fn is_go_complete_line(trimmed: &str) -> bool {
         ])
 }
 
-fn is_ts_complete_decl_line(trimmed: &str, next_code_trimmed: Option<&str>) -> bool {
+fn is_ts_declaration(trimmed: &str) -> bool {
     let rest = trimmed
         .strip_prefix("export ")
         .map(str::trim_start)
@@ -85,10 +85,13 @@ fn is_ts_complete_decl_line(trimmed: &str, next_code_trimmed: Option<&str>) -> b
         .strip_prefix("declare ")
         .map(str::trim_start)
         .unwrap_or(rest);
-    let is_value_or_type_decl = ["const ", "let ", "var ", "type "]
+    ["const ", "let ", "var ", "type "]
         .iter()
-        .any(|kw| rest.starts_with(kw));
-    if !is_value_or_type_decl {
+        .any(|kw| rest.starts_with(kw))
+}
+
+fn is_ts_complete_decl_line(trimmed: &str, next_code_trimmed: Option<&str>) -> bool {
+    if trimmed.is_empty() {
         return false;
     }
     if trimmed.ends_with([
@@ -97,12 +100,16 @@ fn is_ts_complete_decl_line(trimmed: &str, next_code_trimmed: Option<&str>) -> b
     ]) {
         return false;
     }
-    if let Some(next) = next_code_trimmed
-        && next.starts_with(['{', '|', '&', '?', ':', '.', '=', '(', '['])
-    {
-        return false;
-    }
-    true
+    !next_code_trimmed.is_some_and(|next| {
+        !next.starts_with("++")
+            && !next.starts_with("--")
+            && (next.starts_with([
+                '{', '|', '&', '?', ':', '.', '=', '(', '[', '+', '-', '*', '/', '%', '^', '<',
+                '>', ',',
+            ]) || next.starts_with("!=")
+                || next.starts_with("in ")
+                || next.starts_with("instanceof "))
+    })
 }
 
 /// Language-agnostic fallback block finder for header-attached `@scope` when Tree-sitter is disabled
@@ -255,6 +262,7 @@ pub fn fallback_block_end_bounded(
         ext.as_str(),
         "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
     );
+    let is_ts_decl = is_ts_js && is_ts_declaration(per_line_code[idx].trim());
 
     for k in idx..lines.len() {
         if !saw_top_brace && next_scope_line.is_some_and(|ns| lines[k].line_no >= ns) {
@@ -302,13 +310,13 @@ pub fn fallback_block_end_bounded(
             if ext == "go" && is_go_complete_line(trimmed_code) {
                 return Some((lines[k].line_no, lines[k].end_byte));
             }
-            if is_ts_js {
+            if is_ts_decl {
                 let next_code = ((k + 1)..lines.len())
-                    .find(|&nk| {
-                        next_scope_line.is_none_or(|ns| lines[nk].line_no < ns)
-                            && !per_line_code[nk].trim().is_empty()
-                    })
-                    .map(|nk| per_line_code[nk].trim());
+                    .take_while(|&nk| next_scope_line.is_none_or(|ns| lines[nk].line_no < ns))
+                    .find_map(|nk| {
+                        let code = per_line_code[nk].trim();
+                        (!code.is_empty()).then_some(code)
+                    });
                 if is_ts_complete_decl_line(trimmed_code, next_code) {
                     return Some((lines[k].line_no, lines[k].end_byte));
                 }

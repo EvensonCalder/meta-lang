@@ -617,7 +617,6 @@ fn nested_ignore_rules_apply_to_includes_and_focused_paths() {
         )
         .unwrap();
     }
-    let ignored_file = PathBuf::from("app/src/mela_fixture.ts");
     let focused_dir = PathBuf::from("app/src");
     let mut cfg = MelaConfig::default();
     for include in [
@@ -627,6 +626,12 @@ fn nested_ignore_rules_apply_to_includes_and_focused_paths() {
             "app/src/git_fixture.ts".into(),
             "app/src/mela_fixture.ts".into(),
             "app/src/production.ts".into(),
+        ],
+        vec![
+            "app/src".into(),
+            "app/src/production.ts".into(),
+            "./app/src/production.ts".into(),
+            "app/src/missing/fixture.ts".into(),
         ],
     ] {
         cfg.project.include = include;
@@ -638,10 +643,108 @@ fn nested_ignore_rules_apply_to_includes_and_focused_paths() {
                 "include: {:?}, focus: {focus:?}",
                 cfg.project.include
             );
+            assert_eq!(index.scanned_files, 1);
+            if !focus.is_empty() {
+                assert_eq!(
+                    index.focus_files.unwrap(),
+                    ["app/src/production.ts".to_owned()].into_iter().collect()
+                );
+            }
         }
-        let index = ProjectIndex::build(root, std::slice::from_ref(&ignored_file), &cfg).unwrap();
-        assert!(index.focus_files.unwrap().is_empty());
+        for name in ["git_fixture", "mela_fixture"] {
+            let ignored_file = PathBuf::from(format!("app/src/{name}.ts"));
+            let index =
+                ProjectIndex::build(root, std::slice::from_ref(&ignored_file), &cfg).unwrap();
+            assert!(index.focus_files.unwrap().is_empty());
+        }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn exact_includes_scan_file_symlinks_by_link_path_without_traversing_dir_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("app/real/nested")).unwrap();
+    fs::write(root.join("app/.ignore"), "real/\nignored.py\n").unwrap();
+    fs::write(
+        root.join("app/real/nested/source.py"),
+        "# @scope.file source\n# Scan fixture.\nVALUE = 1\n",
+    )
+    .unwrap();
+    symlink("real/nested/source.py", root.join("app/visible.py")).unwrap();
+    symlink("real/nested/source.py", root.join("app/ignored.py")).unwrap();
+    symlink("real", root.join("app/linked")).unwrap();
+    symlink("missing.py", root.join("app/dangling.py")).unwrap();
+
+    let mut cfg = MelaConfig::default();
+    cfg.project.include = [
+        "app/real/nested/source.py",
+        "app/visible.py",
+        "app/ignored.py",
+        "app/linked",
+        "app/linked/nested/source.py",
+        "app/dangling.py",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+
+    let scoped_file = "app/visible.py";
+    let whole = ProjectIndex::build(root, &[], &cfg).unwrap();
+    assert_eq!(whole.scanned_files, 1);
+    assert_eq!(whole.scopes["source"].span.file, scoped_file);
+
+    let focused = ProjectIndex::build(
+        root,
+        &[
+            PathBuf::from(scoped_file),
+            PathBuf::from("app/ignored.py"),
+            PathBuf::from("app/linked/nested/source.py"),
+        ],
+        &cfg,
+    )
+    .unwrap();
+    assert_eq!(focused.scanned_files, 1);
+    assert_eq!(
+        focused.focus_files.unwrap(),
+        [scoped_file.to_owned()].into_iter().collect()
+    );
+}
+
+#[test]
+fn heuristic_calls_resolve_within_language_families() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("digest.ts"),
+        "// @scope.file browser.digest\n// Browser implementation.\nexport function update() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("browser.js"),
+        "// @scope.file browser.caller\n// Browser caller.\nimport * as digest from './digest.ts';\ndigest.update();\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("native.rs"),
+        "// @scope.file native.digest\n// Native implementation.\nfn append(digest: ExternalDigest) { digest.update(); }\n",
+    )
+    .unwrap();
+    let cfg = MelaConfig::default();
+    write_all_scope_hashes(root, &cfg);
+
+    let index = ProjectIndex::build(root, &[], &cfg).unwrap();
+    let report = validate_project(&index, &cfg, true);
+    let callers: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == DiagnosticCode::UnreferencedCall)
+        .filter_map(|diagnostic| diagnostic.scope_id.as_deref())
+        .collect();
+    assert_eq!(callers, ["browser.caller"], "{report:?}");
 }
 
 #[test]

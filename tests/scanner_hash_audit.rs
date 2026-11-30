@@ -614,6 +614,43 @@ fn zero_mode_spans_and_hashes_match_tree_sitter_for_polyglot_fixture() {
 }
 
 #[test]
+fn zero_mode_hashes_typescript_expression_continuations() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let rel = "amount.ts";
+    write(
+        root,
+        rel,
+        "let later = 1\n// @scope demo.amount\n// Computes the amount.\nexport const amount = 40\n  + 2\n  * 3\n++later\n",
+    );
+    let auto = MelaConfig::default();
+    let zero = zero_cfg();
+    assert_eq!(span_of(root, &zero, "demo.amount"), (2, 6));
+    assert_eq!(
+        hash_of(root, &auto, "demo.amount"),
+        hash_of(root, &zero, "demo.amount")
+    );
+    assert_eq!(hash_write(root, &zero), 1);
+
+    let recorded = read(root, rel);
+    write(root, rel, recorded.replace("+ 2", "+ 3"));
+    for cfg in [&auto, &zero] {
+        let index = ProjectIndex::build(root, &[], cfg).unwrap();
+        let report = validate_project(&index, cfg, true);
+        assert!(
+            !report.valid,
+            "stale hash accepted in {:?}",
+            cfg.language.mode
+        );
+    }
+
+    write(root, rel, recorded.replace("++later", "--later"));
+    for cfg in [&auto, &zero] {
+        assert_valid(root, cfg);
+    }
+}
+
+#[test]
 fn zero_mode_masks_nested_template_literals_like_tree_sitter() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();

@@ -39,12 +39,29 @@ jobs:
       - name: Run unit and integration tests
         run: cargo test --locked --all-targets
 
-      - name: Dogfood mela check on meta-lang and bundled example
+      - name: Check both binaries against tracked scopes and a stale hash
         run: |
-          cargo run --locked --bin mela -- check --strict
-          cargo run --locked --bin mela -- --root examples/auth_service check --strict
-          cargo run --locked --no-default-features --bin melao -- check --strict
-          cargo run --locked --no-default-features --bin melao -- --root examples/auth_service check --strict
+          set -euo pipefail
+          cargo build --locked --bin mela
+          cargo build --locked --no-default-features --bin melao
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          cp -a examples/auth_service/. "$fixture"
+          sed -i 's/return cleaned$/return cleaned.lower()/' "$fixture/src/storage.py"
+          for binary in target/debug/{mela,melao}; do
+            "$binary" check --strict
+            "$binary" inspect --format json adapter.zero |
+              jq -e '.scope.id == "adapter.zero" and .hash_valid'
+            "$binary" --root examples/auth_service check --strict
+            "$binary" --root examples/auth_service inspect --format json storage.normalize_key |
+              jq -e '.scope.id == "storage.normalize_key" and .hash_valid'
+            if "$binary" --root "$fixture" check --strict --format json > "$fixture/report.json"; then
+              printf '%s accepted a stale scope hash\n' "$binary" >&2
+              exit 1
+            fi
+            jq -e 'any(.diagnostics[]; .code == "SCOPE_HASH_MISMATCH" and .file == "src/storage.py")' \
+              "$fixture/report.json"
+          done
 
   minimum-rust:
     name: Minimum Rust

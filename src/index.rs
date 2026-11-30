@@ -1,5 +1,5 @@
 // @scope.file core.index
-// @hash sha256:7638ba10a5dc72f9
+// @hash sha256:cb298b1ca14bc77d
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.brownfield sha256:44849078acd64d96
 // @ref default core.config sha256:a16cd841c0aa6f06
@@ -7,15 +7,15 @@
 // @ref default core.scanner sha256:5771b2461bf166f8
 // @ref default core.hash sha256:322bf7ce71f6c7d3
 // @ref default core.external sha256:5337921a5c4aff6a
-// @ref default adapter.dispatch sha256:8977c8a8d2d0397f
+// @ref default adapter.dispatch sha256:daa9fbd7b4fdfea2
 // Pruned filesystem walker, Scope/Reference graph builder, and `.mela/cache.json` serializer.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context, Result, anyhow};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
@@ -101,7 +101,7 @@ impl ProjectIndex {
             &exclude_dir_set,
             include_set.as_ref(),
             &cfg.project.include,
-        );
+        )?;
         let focus_files = if filter_paths.is_empty() {
             None
         } else {
@@ -112,7 +112,7 @@ impl ProjectIndex {
                 &exclude_dir_set,
                 include_set.as_ref(),
                 &cfg.project.include,
-            );
+            )?;
             let rels = subset.iter().map(|p| to_rel_slash_path(root, p)).collect();
             files.extend(subset);
             files.sort();
@@ -151,10 +151,12 @@ impl ProjectIndex {
             file_namespaces: BTreeMap::new(),
         };
 
-        let outcomes: Vec<Option<PerFileOutcome>> = if files.len() <= 4 {
+        let outcomes: Vec<Option<Result<PerFileOutcome>>> = if files.len() <= 4 {
             files
                 .iter()
-                .map(|p| process_single_file(root, p, cfg, include_unannotated_symbols))
+                .map(|path| {
+                    process_single_file(root, path, cfg, include_unannotated_symbols).transpose()
+                })
                 .collect()
         } else {
             let n_workers = std::thread::available_parallelism()
@@ -163,7 +165,7 @@ impl ProjectIndex {
                 .min(8)
                 .min(files.len());
             let next_idx = AtomicUsize::new(0);
-            let worker_batches: Vec<Vec<(usize, PerFileOutcome)>> = std::thread::scope(|s| {
+            let worker_batches = std::thread::scope(|s| {
                 let mut handles = Vec::with_capacity(n_workers);
                 for _ in 0..n_workers {
                     handles.push(s.spawn(|| {
@@ -178,7 +180,9 @@ impl ProjectIndex {
                                 &files[i],
                                 cfg,
                                 include_unannotated_symbols,
-                            ) {
+                            )
+                            .transpose()
+                            {
                                 local.push((i, out));
                             }
                         }
@@ -187,13 +191,13 @@ impl ProjectIndex {
                 }
                 handles
                     .into_iter()
-                    .map(|h| h.join().unwrap_or_default())
-                    .collect()
+                    .map(|handle| handle.join())
+                    .collect::<Vec<_>>()
             });
-            let mut ordered: Vec<Option<PerFileOutcome>> =
+            let mut ordered: Vec<Option<Result<PerFileOutcome>>> =
                 std::iter::repeat_with(|| None).take(files.len()).collect();
             for batch in worker_batches {
-                for (i, out) in batch {
+                for (i, out) in batch.map_err(|_| anyhow!("index worker panicked"))? {
                     ordered[i] = Some(out);
                 }
             }
@@ -203,7 +207,7 @@ impl ProjectIndex {
         let mut scope_locations: HashMap<String, (String, usize)> = HashMap::new();
 
         for outcome in outcomes.into_iter().flatten() {
-            match outcome {
+            match outcome? {
                 PerFileOutcome::BinaryRejected(ext) => {
                     idx.scanned_files = idx.scanned_files.saturating_sub(1);
                     if let Some(count) = idx.scanned_by_ext.get_mut(&ext) {
@@ -247,15 +251,33 @@ impl ProjectIndex {
 
                     for scope in scopes {
                         if let Some((prev_file, prev_line)) = scope_locations.get(&scope.id) {
+                            let (file, line, other_file, other_line) =
+                                if idx.focus_files.as_ref().is_some_and(|focus| {
+                                    focus.contains(prev_file) && !focus.contains(&scope.span.file)
+                                }) {
+                                    (
+                                        prev_file,
+                                        *prev_line,
+                                        &scope.span.file,
+                                        scope.span.start_line,
+                                    )
+                                } else {
+                                    (
+                                        &scope.span.file,
+                                        scope.span.start_line,
+                                        prev_file,
+                                        *prev_line,
+                                    )
+                                };
                             idx.scan_diagnostics.push(Diagnostic {
                                 severity: Severity::Error,
                                 code: DiagnosticCode::DuplicateScopeId,
                                 message: format!(
-                                    "duplicate scope identity `{}` (already declared at {prev_file}:{prev_line})",
+                                    "duplicate scope identity `{}` (also declared at {other_file}:{other_line})",
                                     scope.id
                                 ),
-                                file: Some(scope.span.file.clone()),
-                                line: Some(scope.span.start_line),
+                                file: Some(file.clone()),
+                                line: Some(line),
                                 scope_id: Some(scope.id.clone()),
                                 hint: Some(
                                     "Give each Scope a unique identity within the project"
@@ -604,15 +626,16 @@ fn process_single_file(
     abs_path: &Path,
     cfg: &MelaConfig,
     include_unannotated_symbols: bool,
-) -> Option<PerFileOutcome> {
-    let bytes = fs::read(abs_path).ok()?;
+) -> Result<Option<PerFileOutcome>> {
+    let bytes =
+        fs::read(abs_path).with_context(|| format!("failed to read `{}`", abs_path.display()))?;
     // Skip binary files containing NUL bytes in first 8 KiB or invalid UTF-8
     let sample_len = bytes.len().min(8192);
     if bytes[..sample_len].contains(&0) {
-        return Some(PerFileOutcome::BinaryRejected(file_ext_key(abs_path)));
+        return Ok(Some(PerFileOutcome::BinaryRejected(file_ext_key(abs_path))));
     }
     let Ok(source) = String::from_utf8(bytes) else {
-        return Some(PerFileOutcome::BinaryRejected(file_ext_key(abs_path)));
+        return Ok(Some(PerFileOutcome::BinaryRejected(file_ext_key(abs_path))));
     };
 
     let pfx = if cfg.annotation.tag_prefix.is_empty() {
@@ -628,7 +651,7 @@ fn process_single_file(
 
     // Fast-path: unannotated non-generated files cannot declare Scopes, References, or directive diagnostics.
     if !has_tag_prefix && !include_unannotated_symbols && !maybe_generated {
-        return None;
+        return Ok(None);
     }
 
     let rel_path = to_rel_slash_path(root, abs_path);
@@ -636,10 +659,10 @@ fn process_single_file(
 
     if !has_tag_prefix {
         if maybe_generated && has_generated_file_header(&lines) {
-            return Some(PerFileOutcome::IgnoredFile(rel_path));
+            return Ok(Some(PerFileOutcome::IgnoredFile(rel_path)));
         }
         if !include_unannotated_symbols {
-            return None;
+            return Ok(None);
         }
         let (_literal_ranges, analysis) =
             adapter::parse_file_single_pass(&rel_path, &source, &lines, cfg);
@@ -647,9 +670,9 @@ fn process_single_file(
             && analysis.diagnostics.is_empty()
             && analysis.namespace.is_none()
         {
-            return None;
+            return Ok(None);
         }
-        return Some(PerFileOutcome::Indexed(Box::new(IndexedFileData {
+        return Ok(Some(PerFileOutcome::Indexed(Box::new(IndexedFileData {
             rel_path,
             ignored_lines: Vec::new(),
             ignored_spans: Vec::new(),
@@ -659,7 +682,7 @@ fn process_single_file(
             symbols: analysis.symbols,
             calls: Vec::new(),
             diagnostics: analysis.diagnostics,
-        })));
+        }))));
     }
 
     let (literal_ranges, mut analysis) =
@@ -674,7 +697,7 @@ fn process_single_file(
     if scan.ignore_file
         || (maybe_generated && scan.scopes.is_empty() && has_generated_file_header(&lines))
     {
-        return Some(PerFileOutcome::IgnoredFile(rel_path));
+        return Ok(Some(PerFileOutcome::IgnoredFile(rel_path)));
     }
 
     adapter::bind_scopes_with_lines(
@@ -745,7 +768,7 @@ fn process_single_file(
     let mut diagnostics = scan.diagnostics;
     diagnostics.extend(analysis.diagnostics);
 
-    Some(PerFileOutcome::Indexed(Box::new(IndexedFileData {
+    Ok(Some(PerFileOutcome::Indexed(Box::new(IndexedFileData {
         rel_path,
         ignored_lines: scan.ignored_lines,
         ignored_spans,
@@ -755,7 +778,7 @@ fn process_single_file(
         symbols: analysis.symbols,
         calls: analysis.calls,
         diagnostics,
-    })))
+    }))))
 }
 
 fn find_innermost_scope(scopes: &[Scope], line: usize) -> Option<&Scope> {
@@ -837,11 +860,47 @@ fn static_include_roots(root: &Path, include_patterns: &[String]) -> Option<Vec<
         for s in segs {
             pb.push(s);
         }
-        if pb.exists() {
-            roots.push(pb);
-        }
+        roots.push(pb);
     }
     Some(roots)
+}
+
+enum WalkTargets {
+    Single(PathBuf),
+    Multiple {
+        roots: HashSet<PathBuf>,
+        ancestors: HashSet<PathBuf>,
+    },
+}
+
+impl WalkTargets {
+    fn new(roots: Vec<PathBuf>) -> Self {
+        if let [root] = roots.as_slice() {
+            return Self::Single(root.clone());
+        }
+        let mut ancestors = HashSet::new();
+        for root in &roots {
+            for ancestor in root.ancestors().skip(1) {
+                if !ancestors.insert(ancestor.to_path_buf()) {
+                    break;
+                }
+            }
+        }
+        Self::Multiple {
+            roots: roots.into_iter().collect(),
+            ancestors,
+        }
+    }
+
+    fn matches(&self, path: &Path, is_dir: bool) -> bool {
+        match self {
+            Self::Single(root) => path.starts_with(root) || (is_dir && root.starts_with(path)),
+            Self::Multiple { roots, ancestors } => {
+                (is_dir && ancestors.contains(path))
+                    || path.ancestors().any(|ancestor| roots.contains(ancestor))
+            }
+        }
+    }
 }
 
 fn collect_files(
@@ -851,12 +910,13 @@ fn collect_files(
     exclude_dirs: &GlobSet,
     include: Option<&GlobSet>,
     include_patterns: &[String],
-) -> Vec<PathBuf> {
+) -> Result<Vec<PathBuf>> {
     let targets = if filter_paths.is_empty() {
         static_include_roots(root, include_patterns)
     } else {
         Some(filter_paths.iter().map(|path| root.join(path)).collect())
-    };
+    }
+    .map(WalkTargets::new);
 
     let explicit_hidden = filter_paths.iter().any(|p| {
         to_rel_slash_path(root, p)
@@ -878,15 +938,16 @@ fn collect_files(
         .hidden(false)
         .parents(false)
         .require_git(false)
+        .git_global(false)
+        .git_exclude(false)
         .add_custom_ignore_filename(".melaignore");
     walk.filter_entry(move |entry| {
         let path = entry.path();
         let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-        if targets.as_ref().is_some_and(|targets| {
-            !targets
-                .iter()
-                .any(|target| path.starts_with(target) || (is_dir && target.starts_with(path)))
-        }) {
+        if targets
+            .as_ref()
+            .is_some_and(|targets| !targets.matches(path, is_dir))
+        {
             return false;
         }
         if entry.depth() > 0
@@ -903,9 +964,16 @@ fn collect_files(
     });
 
     let mut out = Vec::new();
-    for entry in walk.build().flatten() {
+    for result in walk.build() {
+        let entry = match result {
+            Err(err) if err.depth().is_none() => continue,
+            result => result.with_context(|| format!("failed to walk `{}`", root.display()))?,
+        };
+        if let Some(err) = entry.error() {
+            return Err(anyhow!("failed to load ignore rules: {err}"));
+        }
         let path = entry.path();
-        if !path.is_file() || is_known_binary_path(path) {
+        if is_known_binary_path(path) {
             continue;
         }
         let rel = to_rel_slash_path(root, path);
@@ -915,10 +983,14 @@ fn collect_files(
         {
             continue;
         }
-        out.push(path.to_path_buf());
+        if entry.file_type().is_some_and(|kind| kind.is_file())
+            || (entry.path_is_symlink() && path.is_file())
+        {
+            out.push(path.to_path_buf());
+        }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 pub fn to_rel_slash_path(root: &Path, path: &Path) -> String {

@@ -1,8 +1,8 @@
 // @scope.file adapter.dispatch
-// @hash sha256:8977c8a8d2d0397f
+// @hash sha256:daa9fbd7b4fdfea2
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @ref default adapter.treesitter sha256:a2ae7b2cc2cf3547
-// @ref default adapter.zero sha256:1011ec507475c9b4
+// @ref default adapter.zero sha256:c0e38750a69a090d
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.model sha256:2582de1523e27248
 // @ref default core.scanner sha256:5771b2461bf166f8
@@ -66,6 +66,13 @@ fn classify_lang_key(rel_path: &str) -> Option<&'static str> {
         Some("markdown")
     } else {
         None
+    }
+}
+
+pub(crate) fn call_language(rel_path: &str) -> Option<&'static str> {
+    match classify_lang_key(rel_path) {
+        Some("typescript" | "tsx" | "javascript") => Some("javascript"),
+        language => language,
     }
 }
 

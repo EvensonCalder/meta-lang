@@ -1,10 +1,11 @@
 // @scope.file core.validator
-// @hash sha256:14d509c5f5e0de43
+// @hash sha256:812e707b8dffd5a6
 // @implements spec.architecture sha256:3a03da38dcefa943
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
+// @ref default adapter.dispatch sha256:daa9fbd7b4fdfea2
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.external sha256:5337921a5c4aff6a
-// @ref default core.index sha256:7638ba10a5dc72f9
+// @ref default core.index sha256:cb298b1ca14bc77d
 // @ref default core.model sha256:2582de1523e27248
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 
@@ -13,6 +14,7 @@ use std::fs;
 
 use serde::{Deserialize, Serialize};
 
+use crate::adapter::call_language;
 use crate::config::{
     CONFIG_FILE, MELA_DIR, MelaConfig, RequireFnScope, RuleSeverity, is_supported_0_1_spec,
 };
@@ -1187,7 +1189,7 @@ fn check_ast_calls(
     let file_syms = |f: &str| symbols_by_file.get(f).unwrap_or(&empty);
 
     let mut scopes_by_file: HashMap<&str, Vec<&Scope>> = HashMap::new();
-    let mut symbol_to_candidates: HashMap<String, Vec<CandidateEntry<'_>>> = HashMap::new();
+    let mut symbol_to_candidates: HashMap<_, Vec<CandidateEntry<'_>>> = HashMap::new();
     for scope in index.scopes.values() {
         scopes_by_file
             .entry(scope.span.file.as_str())
@@ -1202,7 +1204,7 @@ fn check_ast_calls(
                 index.file_namespaces.get(&scope.span.file),
             );
             symbol_to_candidates
-                .entry(sym.clone())
+                .entry((call_language(&scope.span.file), sym.as_str()))
                 .or_default()
                 .push(CandidateEntry { scope, info });
         }
@@ -1217,6 +1219,7 @@ fn check_ast_calls(
             continue;
         }
         let syms = file_syms(file);
+        let language = call_language(file);
         let ns = index.file_namespaces.get(*file);
         let ig_spans = ignored_spans_by_file.get(*file);
         for (sym, &is_method) in syms.symbols.iter().zip(&syms.is_method) {
@@ -1241,7 +1244,7 @@ fn check_ast_calls(
                     CandidateInfo::build_for_whole_file_symbol(enc, sym, is_method, syms, ns)
             {
                 symbol_to_candidates
-                    .entry(sym.name.clone())
+                    .entry((language, sym.name.as_str()))
                     .or_default()
                     .push(CandidateEntry { scope: enc, info });
             }
@@ -1289,12 +1292,10 @@ fn check_ast_calls(
             continue;
         }
 
-        let Some(candidates) = symbol_to_candidates.get(&call.short_name).or_else(|| {
-            call.short_name
-                .starts_with('#')
-                .then(|| symbol_to_candidates.get(bare_short))
-                .flatten()
-        }) else {
+        let language = call_language(&call.file);
+        let candidates = |name| symbol_to_candidates.get(&(language, name));
+        let Some(candidates) = candidates(&call.short_name).or_else(|| candidates(bare_short))
+        else {
             continue;
         };
 

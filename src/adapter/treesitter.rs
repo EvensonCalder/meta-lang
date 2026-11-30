@@ -1,7 +1,7 @@
 // @scope.file adapter.treesitter
 // @hash sha256:a2ae7b2cc2cf3547
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @ref default adapter.zero sha256:1011ec507475c9b4
+// @ref default adapter.zero sha256:c0e38750a69a090d
 // @ref default core.model sha256:2582de1523e27248
 // @ref default core.scanner sha256:5771b2461bf166f8
 // Tree-sitter AST adapter (`rust`/`py`/`go`/`ts`/`js`) for spans, calls, and literal masks.

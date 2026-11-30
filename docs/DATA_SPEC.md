@@ -53,7 +53,13 @@ cli = "0.1.4"
 | `[graph]` | `default_depth`, `detect_scc` | `3`, `true` | Traversal depth and Tarjan SCC cycle grouping |
 | `[prompt]` | `file`, `focus_areas`, `extra_rules` | `".mela/prompt.md"` | Custom project rules injected into `mela prompt` |
 
-All scans apply `.melaignore` and `.gitignore` from the workspace root through the file's parent, including when an include glob names a file directly or a focused check selects a nested directory.
+Project indexing applies `.melaignore`, `.gitignore`, and `.ignore` from the workspace root through the file's parent, including when an include glob names a file directly or a focused check selects a nested directory. It skips machine-local Git exclusions such as `core.excludesFile` and `.git/info/exclude`.
+
+An eligible symlink to a regular file is indexed under the symlink's workspace path and follows that path's include and ignore rules. The walker skips directory symlinks and dangling symlinks, including when a configured include names a descendant of a directory symlink. CLI focus arguments resolve to canonical workspace paths before indexing.
+
+An error walking an eligible directory, parsing workspace ignore rules, or reading an eligible source file aborts index construction. `mela check`, including `--strict`, reports the path on stderr and exits with code `2`. Focused checks still index the project for cross-file references, and configured exclusions apply before source files are read.
+
+Heuristic call hints resolve candidates within the same language family. TypeScript, TSX and JavaScript share a family. Explicit `@ref` and `@implements` can link across languages.
 
 ---
 

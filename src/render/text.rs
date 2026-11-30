@@ -2,7 +2,7 @@
 // @hash sha256:b93b4ae7342b9c97
 // @ref default core.graph sha256:b3b02ac019c403cb
 // @ref default core.model sha256:2582de1523e27248
-// @ref default core.validator sha256:14d509c5f5e0de43
+// @ref default core.validator sha256:812e707b8dffd5a6
 // Terminal renderer for check diagnostics, compact context views, inspect, and trees.
 
 use std::collections::{BTreeSet, HashMap};
