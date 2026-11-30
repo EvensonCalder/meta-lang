@@ -89,6 +89,30 @@ If modifying prompt templates ([`prompts/`](prompts/)) or CLI query ergonomics (
 
 ---
 
+## Publishing Releases
+
+Once `workflow_dispatch` is on `main`, run the Release workflow manually and
+select the branch containing the release candidate and workflow. A manual run
+checks all six native targets and uploads one archive per target. Download
+and extract those artifacts for smoke tests before tagging.
+
+Pushing a stable version tag `vX.Y.Z` triggers publication. When ready, use
+`git tag -s vX.Y.Z <commit>` and verify it with `git tag -v vX.Y.Z`. Use a
+signing key registered with GitHub and match the package version in
+`Cargo.toml`. Leave existing public tags in place and use a new version for
+a replacement release. Rerunning an older run uses its original workflow
+and commit.
+
+The workflow verifies that the signed tag points to the triggering commit,
+builds that commit, and checks for exactly the six expected archives. It
+uploads the archives and `SHA256SUMS` to a draft, then rechecks the same tag
+object before making the release public.
+
+Rerunning a build replaces its target artifact in that run. If artifacts
+expired, rerun all jobs to recreate the complete set. If publication stopped
+after creating a draft, inspect its tag, assets, and checksums before deciding
+how to recover. The workflow stops on an existing draft or published release.
+
 ## License
 
 Contributions are licensed under the [Apache License, Version 2.0](LICENSE).

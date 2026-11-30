@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,36 +11,77 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
 
+env:
+  RELEASE_MATRIX: >-
+    {"include":[
+      {"runner":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"},
+      {"runner":"ubuntu-22.04-arm","target":"aarch64-unknown-linux-gnu"},
+      {"runner":"macos-15-intel","target":"x86_64-apple-darwin"},
+      {"runner":"macos-15","target":"aarch64-apple-darwin"},
+      {"runner":"windows-2025","target":"x86_64-pc-windows-msvc"},
+      {"runner":"windows-11-arm","target":"aarch64-pc-windows-msvc"}
+    ]}
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      matrix: ${{ steps.release.outputs.matrix }}
+      tag-object: ${{ steps.release.outputs.tag-object }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve the release commit and package version
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "meta-lang") | .version')
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag_object=$(bash .github/scripts/verify-release-tag.sh "$commit")
+            if [[ "$PUSH_AFTER" != "$commit" && "$PUSH_AFTER" != "$tag_object" ]]; then
+              echo "::error::The verified tag and commit do not match the triggering push." >&2
+              exit 1
+            fi
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match Cargo package version $version." >&2
+              exit 1
+            fi
+            printf 'tag-object=%s\n' "$tag_object" >> "$GITHUB_OUTPUT"
+          fi
+          matrix=$(jq -c . <<< "$RELEASE_MATRIX")
+          printf 'commit=%s\nversion=%s\nmatrix=%s\n' "$commit" "$version" "$matrix" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: prepare
     uses: ./.github/workflows/ci.yml
 
   build:
+    needs: prepare
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - runner: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-          - runner: macos-15
-            target: aarch64-apple-darwin
-          - runner: windows-2025
-            target: x86_64-pc-windows-msvc
-          - runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
       TARGET: ${{ matrix.target }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       CARGO_TARGET_DIR: target
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -58,38 +100,51 @@ jobs:
           binaries="target/$TARGET/release"
           for name in mela melao; do
             binary="$binaries/$name$suffix"
-            read -r package version specs <<< "$("$binary" --version)"
-            [[ "$package" == meta-lang && "v$version" == "$GITHUB_REF_NAME" ]]
+            if ! version_output=$("$binary" --version); then
+              echo "::error::$name --version failed." >&2
+              exit 1
+            fi
+            version_output=${version_output%$'\r'}
+            read -r package version _ <<< "$version_output"
+            if [[ "$version_output" == *$'\n'* || "$package" != meta-lang || "$version" != "$RELEASE_VERSION" ]]; then
+              printf '::error::Expected %s to report meta-lang %s, got %q.\n' \
+                "$name" "$RELEASE_VERSION" "$version_output" >&2
+              exit 1
+            fi
             "$binary" check --strict
             "$binary" --root examples/auth_service check --strict
           done
           mkdir -p dist
-          tar -czf "dist/meta-lang-$GITHUB_REF_NAME-$TARGET.tar.gz" \
+          tar -czf "dist/meta-lang-v$RELEASE_VERSION-$TARGET.tar.gz" \
             -C "$binaries" "mela$suffix" "melao$suffix" \
-            -C "$GITHUB_WORKSPACE" LICENSE README.md
+            -C "$PWD" LICENSE README.md
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
-          path: dist/*.tar.gz
+          name: release-${{ matrix.target }}
+          path: dist/meta-lang-v${{ needs.prepare.outputs.version }}-${{ matrix.target }}.tar.gz
           if-no-files-found: error
+          overwrite: true
 
   publish:
-    needs: [verify, build]
+    if: github.event_name == 'push'
+    needs: [prepare, verify, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          path: dist
-          merge-multiple: true
+          path: artifacts
+          pattern: release-*
       - name: Publish archives and checksums
-        working-directory: dist
-        run: |
-          sha256sum -- *.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "Meta-lang $GITHUB_REF_NAME" --generate-notes \
-            ./*.tar.gz SHA256SUMS
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          RELEASE_TAG_OBJECT: ${{ needs.prepare.outputs.tag-object }}
+        run: bash .github/scripts/publish-release.sh
