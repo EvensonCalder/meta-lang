@@ -1,4 +1,4 @@
-# Meta-lang Bootstrap & Progressive Full-Coverage Guide (tmp.Nag5hVAh54)
+# Meta-lang Bootstrap & Progressive Full-Coverage Guide (tmp.N9KssnBqFC)
 
 Use this guide when initializing `mela` in an **existing (brownfield) repository** and systematically expanding coverage until **every production implementation module and symbol is governed by `mela`**.
 
@@ -14,7 +14,7 @@ Use this guide when initializing `mela` in an **existing (brownfield) repository
 ### Step 1: Initialize Whole-Repo Scanning & Exclude Non-Implementation Noise
 1. If `.mela/` is not initialized yet, initialize with `.melaignore` patterns for non-implementation directories (avoid restricting `[project] include` to a manual allowlist):
    `mela init --ignore vendor/ --ignore dist/ --ignore generated/`
-2. Run `mela status --untracked` to inventory every unannotated implementation file and public symbol across the entire repository—this is your mandatory coverage backlog.
+2. Run `mela status --summary` for a directory-level coverage map and `mela status --untracked <dir>` to inventory every unannotated implementation file and public symbol in the next subsystem—this is your mandatory coverage backlog.
 3. Put only generated files, vendor directories, build artifacts, and test fixtures in `.melaignore` (gitignore syntax) or `[project] exclude`. Keep `[scope] require_fn_scope = "none"` while draining the backlog progressively, then tighten to `"public"` once untracked implementation count reaches zero.
 
 ### Step 2: Anchor High-Level Architecture First (Top-Down)
@@ -33,5 +33,5 @@ Work through the `mela status --untracked` backlog **subsystem by subsystem unti
 
 ### Step 4: Verify, Audit Impact & Make `mela` Your Default Agent Loop
 1. Run `mela check --strict` and resolve any missing/mismatched hashes (add `@ref` for every true cross-scope dependency; use `@ref.ignore <sym_or_scope> : <reason>` only for verified non-dependencies).
-2. Run `mela status --untracked`, `mela impact`, `mela context --depth 2`, and `mela graph -i` after each pass to verify coverage progress and architectural clarity.
+2. Run `mela status --summary`, `mela status --untracked <dir>`, `mela impact`, `mela context --depth 2`, and `mela graph -i` after each pass to verify coverage progress and architectural clarity.
 3. Use `mela` actively on every subsequent task: `mela context`, `mela graph -i`, `mela search [--text]`, `mela inspect/show [--code --with-deps --with-callers]`, and `mela impact` — following `.mela/prompt.md` (`mela prompt`) so 100% of production implementations stay covered.

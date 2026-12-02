@@ -1,5 +1,5 @@
 // @scope.file core.prompt
-// @hash sha256:0366a43e7516d6c0
+// @hash sha256:5c81aced6b64749d
 // @implements spec.brownfield sha256:4e5b07c8e9446a1f
 // Renders localized (`en`/`zh`) workflow prompts (`mela prompt` and `--bootstrap`).
 
@@ -212,7 +212,7 @@ Use this guide when initializing `{bin}` in an **existing (brownfield) repositor
 ### Step 1: Initialize Whole-Repo Scanning & Exclude Non-Implementation Noise
 1. If `.mela/` is not initialized yet, initialize with `.melaignore` patterns for non-implementation directories (avoid restricting `[project] include` to a manual allowlist):
    `{bin} init --ignore vendor/ --ignore dist/ --ignore generated/`
-2. Run `{bin} status --untracked` to inventory every unannotated implementation file and public symbol across the entire repository—this is your mandatory coverage backlog.
+2. Run `{bin} status --summary` for a directory-level coverage map and `{bin} status --untracked <dir>` to inventory every unannotated implementation file and public symbol in the next subsystem—this is your mandatory coverage backlog.
 3. Put only generated files, vendor directories, build artifacts, and test fixtures in `.melaignore` (gitignore syntax) or `[project] exclude`. Keep `[scope] require_fn_scope = "none"` while draining the backlog progressively, then tighten to `"public"` once untracked implementation count reaches zero.
 
 ### Step 2: Anchor High-Level Architecture First (Top-Down)
@@ -231,7 +231,7 @@ Work through the `{bin} status --untracked` backlog **subsystem by subsystem unt
 
 ### Step 4: Verify, Audit Impact & Make `{bin}` Your Default Agent Loop
 1. Run `{bin} check --strict` and resolve any missing/mismatched hashes (add `{pfx}ref` for every true cross-scope dependency; use `{pfx}ref.ignore <sym_or_scope> : <reason>` only for verified non-dependencies).
-2. Run `{bin} status --untracked`, `{bin} impact`, `{bin} context --depth 2`, and `{bin} graph -i` after each pass to verify coverage progress and architectural clarity.
+2. Run `{bin} status --summary`, `{bin} status --untracked <dir>`, `{bin} impact`, `{bin} context --depth 2`, and `{bin} graph -i` after each pass to verify coverage progress and architectural clarity.
 3. Use `{bin}` actively on every subsequent task: `{bin} context`, `{bin} graph -i`, `{bin} search [--text]`, `{bin} inspect/show [--code --with-deps --with-callers]`, and `{bin} impact` — following `.mela/prompt.md` (`{bin} prompt`) so 100% of production implementations stay covered.
 "#,
         project_name = cfg.project.name,
@@ -361,7 +361,7 @@ fn render_bootstrap_zh(cfg: &MelaConfig, bin_name: &str) -> String {
 
 1. **启用全仓扫描并排除非实现噪音**：
    - 初始化时仅排除非实现目录（不要用手工 `include` 锁死少数文件）：`{bin} init --ignore vendor/ --ignore dist/ --ignore generated/`
-   - 运行 `{bin} status --untracked` 盘点全仓所有未标注的实现文件与公开符号，作为必须清零的覆盖清单。
+   - 运行 `{bin} status --summary` 查看按目录聚合的覆盖进度，再用 `{bin} status --untracked <dir>` 盘点当前批次子系统内未标注的实现文件与公开符号，作为必须清零的覆盖清单。
    - 初期可先保持 `require_fn_scope = "none"` 分批推进，待存量实现全部补齐后收紧为 `"public"`。
 2. **先建立高层设计锚点（Top-Down）**：
    - 将各子系统的**可验证不变量、失败关闭规则、模块所有权边界与关键契约**写入 `DESIGN.md`（`<!-- {pfx}scope.begin spec.xxx kind=spec -->`）并执行 `{bin} hash --write`（易变的具体实现步骤写在模块自身 Intent 中）。
@@ -370,7 +370,7 @@ fn render_bootstrap_zh(cfg: &MelaConfig, bin_name: &str) -> String {
    - 由于替换已有 `{pfx}ref` 行上的 `pending` -> `sha256:...` **不会**改变调用方 `ScopeHash`，可一次性为当前批次实现写齐 `{pfx}scope` / `{pfx}scope.file`、`{pfx}hash pending`、`{pfx}implements`、全部出边 `{pfx}ref [default] <target> pending` 与 `Intent`（置于原 JSDoc / `///` / Go doc 上方，Go 中留空行以保持 `gofmt` 兼容）；
    - 执行一次 `{bin} hash --write` 生成全部最终 `ScopeHash`，再根据输出的 `line N:` 提示一步填齐所有 `{pfx}ref` Hash。
 4. **严格校验并让 Agent 全程使用 `{bin}`**：
-   - 每完成一批次，运行 `{bin} check --strict` 直至零错误，并用 `{bin} status --untracked`、`{bin} impact`、`{bin} context --depth 2` 与 `{bin} graph -i` 巡检剩余缺口与架构图。
+   - 每完成一批次，运行 `{bin} check --strict` 直至零错误，并用 `{bin} status --summary`、`{bin} status --untracked <dir>`、`{bin} impact`、`{bin} context --depth 2` 与 `{bin} graph -i` 巡检剩余缺口与架构图。
    - 日常协作统一遵循 `.mela/prompt.md`（`{bin} prompt`）：优先使用 `{bin} search [--text]`、`{bin} inspect/show [--code --with-deps --with-callers]`、`{bin} impact` 与 `{bin} context`，持续保持全量实现覆盖。
 "#,
         project_name = cfg.project.name,

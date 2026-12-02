@@ -1,5 +1,5 @@
 // @scope.file core.validator
-// @hash sha256:812e707b8dffd5a6
+// @hash sha256:5539c7fc047d500d
 // @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default adapter.dispatch sha256:daa9fbd7b4fdfea2
@@ -863,6 +863,18 @@ impl<'a> FileSymbols<'a> {
             .min_by_key(|sym| sym.end_line.saturating_sub(sym.start_line))
     }
 
+    /// True when `sym` is declared strictly inside another function or method body (e.g. a local
+    /// closure like `const onChange = ...` or nested helper `cleanup`), which cannot be called
+    /// from any external Scope.
+    fn is_local_nested(&self, sym: &AstSymbol) -> bool {
+        self.symbols.iter().any(|o| {
+            matches!(o.kind.as_str(), "fn" | "method")
+                && o.start_line <= sym.start_line
+                && sym.end_line <= o.end_line
+                && (o.start_line, o.end_line) != (sym.start_line, sym.end_line)
+        })
+    }
+
     /// Collects the base type name of `container` plus any same-file superclass chain (`c.owner`).
     fn owner_chain(&self, container: &'a AstSymbol) -> HashSet<String> {
         let mut chain = HashSet::new();
@@ -1223,6 +1235,12 @@ fn check_ast_calls(
         let ns = index.file_namespaces.get(*file);
         let ig_spans = ignored_spans_by_file.get(*file);
         for (sym, &is_method) in syms.symbols.iter().zip(&syms.is_method) {
+            // Never index nested local closures/helpers inside another function body, and outside
+            // Go (where same-package unexported symbols are callable across files) only index
+            // public/exported symbols inside WholeFile scopes as cross-file call targets.
+            if syms.is_local_nested(sym) || (!sym.is_public && !file.ends_with(".go")) {
+                continue;
+            }
             if ig_spans.is_some_and(|spans| {
                 spans
                     .iter()

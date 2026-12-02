@@ -73,7 +73,7 @@ Existing repositories onboard **progressively toward 100% implementation coverag
 
 | Command | Purpose |
 |---|---|
-| `mela status [--untracked]` | View sync health, decoupled spec versions, and untracked public symbol candidates |
+| `mela status [--summary \| --untracked] [dir]` | View sync health, directory-level coverage progress (`--summary`), and untracked public symbol candidates |
 | `mela context [<scope>] [--reverse]` | Query a token-budgeted architecture overview or trace upstream callers & specs |
 | `mela inspect <scope...> [--code] [--with-deps] [--with-callers]` | Inspect Scope contracts, `@implements`, dependencies, and optionally line-numbered source code (alias: `show` / `explain`) |
 | `mela search "<pattern>" [--text [-C N]]` | Locate Scopes/AST symbols, or full-text search all scanned files (`--text` / `-t`) with enclosing Scope, Intent, and caller/callee relations |

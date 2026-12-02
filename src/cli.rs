@@ -1,13 +1,13 @@
 // @scope.file cli.dispatch
-// @hash sha256:95690c93faa18e5d
+// @hash sha256:2ffab5a1b86e23d7
 // @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.brownfield sha256:4e5b07c8e9446a1f
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.index sha256:0962b45d68fe0215
 // @ref default core.hash sha256:322bf7ce71f6c7d3
-// @ref default core.validator sha256:812e707b8dffd5a6
+// @ref default core.validator sha256:5539c7fc047d500d
 // @ref default core.graph sha256:bf8d16d10e4b87e9
-// @ref default core.prompt sha256:0366a43e7516d6c0
+// @ref default core.prompt sha256:5c81aced6b64749d
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // @ref default render.mermaid sha256:667afb4c4ec4e6ae
 // @ref default render.text sha256:ea0d3334f7e58b98
@@ -153,9 +153,21 @@ pub enum Commands {
 
     /// Show governance summary, hash sync health, and untracked symbols for incremental adoption
     Status {
+        /// Optional directory or file path prefix(es) to narrow `--summary` or `--untracked`
+        #[arg(value_name = "PATH")]
+        paths: Vec<PathBuf>,
+
         /// List untracked AST symbols (functions/types without a Scope) grouped by file
         #[arg(short, long)]
         untracked: bool,
+
+        /// Aggregate file and symbol coverage by directory (sorted by remaining untracked work)
+        #[arg(short, long)]
+        summary: bool,
+
+        /// Directory grouping depth for `--summary` (defaults to 3, or filter depth + 1 when PATH is given)
+        #[arg(long)]
+        depth: Option<usize>,
 
         /// Include private/internal untracked symbols when `--untracked` is passed
         #[arg(long)]
@@ -471,7 +483,10 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Status {
+            paths,
             untracked,
+            summary,
+            depth,
             all_symbols,
             format,
         } => {
@@ -479,12 +494,18 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             cmd_status(
                 &root,
+                &cwd,
                 &cfg,
-                untracked,
-                all_symbols,
-                format,
-                painter,
-                bin_name,
+                StatusArgs {
+                    paths: &paths,
+                    show_untracked: untracked,
+                    show_summary: summary,
+                    summary_depth: depth,
+                    all_symbols,
+                    format,
+                    painter,
+                    bin_name,
+                },
             )?;
             Ok(ExitCode::SUCCESS)
         }
@@ -1192,6 +1213,17 @@ struct UntrackedSymbolItem {
 }
 
 #[derive(Serialize)]
+struct DirectoryCoverageSummary {
+    directory: String,
+    scanned_files: usize,
+    governed_files: usize,
+    untracked_files: usize,
+    coverage_pct: u8,
+    untracked_public_symbols: usize,
+    untracked_private_symbols: usize,
+}
+
+#[derive(Serialize)]
 struct StatusReport {
     root: String,
     cli_version: String,
@@ -1200,6 +1232,8 @@ struct StatusReport {
     project_name: String,
     mode: String,
     language: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    filter_paths: Vec<String>,
     scanned_files: usize,
     scanned_by_ext: BTreeMap<String, usize>,
     ignored_files: usize,
@@ -1217,18 +1251,103 @@ struct StatusReport {
     file_scoped_symbols: usize,
     untracked_public_symbols: usize,
     untracked_private_symbols: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    directory_summary: Vec<DirectoryCoverageSummary>,
     untracked_by_file: BTreeMap<String, Vec<UntrackedSymbolItem>>,
 }
 
-fn cmd_status(
-    root: &Path,
-    cfg: &MelaConfig,
+struct StatusArgs<'a> {
+    paths: &'a [PathBuf],
     show_untracked: bool,
+    show_summary: bool,
+    summary_depth: Option<usize>,
     all_symbols: bool,
     format: BasicFormat,
-    p: Painter,
-    bin_name: &str,
-) -> Result<()> {
+    painter: Painter,
+    bin_name: &'a str,
+}
+
+fn normalize_status_filter_paths(
+    root: &Path,
+    cwd: &Path,
+    paths: &[PathBuf],
+) -> Result<Vec<String>> {
+    let mut filters = Vec::new();
+    for p in paths {
+        let candidate = if p.is_absolute() {
+            p.clone()
+        } else {
+            let from_cwd = cwd.join(p);
+            if from_cwd.exists() && canonical_path(&from_cwd).is_ok_and(|abs| abs.starts_with(root))
+            {
+                from_cwd
+            } else {
+                root.join(p)
+            }
+        };
+        let rel = if candidate.exists() {
+            let abs = canonical_path(&candidate)?;
+            if !abs.starts_with(root) {
+                bail!(
+                    "path `{}` is outside the project root {}",
+                    p.display(),
+                    root.display()
+                );
+            }
+            abs.strip_prefix(root)
+                .unwrap_or(Path::new(""))
+                .to_string_lossy()
+                .replace('\\', "/")
+        } else {
+            p.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .trim_matches('/')
+                .to_string()
+        };
+        let clean = rel.trim_matches('/').to_string();
+        if !clean.is_empty() && clean != "." {
+            filters.push(clean);
+        }
+    }
+    filters.sort();
+    filters.dedup();
+    Ok(filters)
+}
+
+fn matches_path_filters(rel_path: &str, filters: &[String]) -> bool {
+    if filters.is_empty() {
+        return true;
+    }
+    filters.iter().any(|prefix| {
+        rel_path == prefix
+            || (rel_path.len() > prefix.len()
+                && rel_path.starts_with(prefix.as_str())
+                && rel_path.as_bytes()[prefix.len()] == b'/')
+    })
+}
+
+fn directory_bucket(rel_path: &str, depth: usize) -> String {
+    let Some((dir, _)) = rel_path.rsplit_once('/') else {
+        return ".".to_string();
+    };
+    let take = depth.max(1);
+    dir.split('/').take(take).collect::<Vec<_>>().join("/")
+}
+
+fn cmd_status(root: &Path, cwd: &Path, cfg: &MelaConfig, args: StatusArgs<'_>) -> Result<()> {
+    let StatusArgs {
+        paths,
+        show_untracked,
+        show_summary,
+        summary_depth,
+        all_symbols,
+        format,
+        painter: p,
+        bin_name,
+    } = args;
+
+    let filter_paths = normalize_status_filter_paths(root, cwd, paths)?;
     let index = ProjectIndex::build_for_query(root, &[], cfg, true)?;
     let scanned_by_ext = index.scanned_by_ext.clone();
     let check = validate_project(&index, cfg, false);
@@ -1247,24 +1366,52 @@ fn cmd_status(
         .map(|s| s.span.file.as_str())
         .collect();
 
+    // Index scopes and ignored spans per file so symbol classification is O(symbols) instead of O(symbols * scopes).
+    let mut scopes_by_file: BTreeMap<&str, Vec<&Scope>> = BTreeMap::new();
+    for s in index.scopes.values() {
+        scopes_by_file
+            .entry(s.span.file.as_str())
+            .or_default()
+            .push(s);
+    }
+    let mut ignored_spans_by_file: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+    for (f, s, e) in &index.ignored_symbol_spans {
+        ignored_spans_by_file
+            .entry(f.as_str())
+            .or_default()
+            .push((*s, *e));
+    }
+
     let mut scoped_symbols = 0usize;
     let mut file_scoped_symbols = 0usize;
     let mut untracked_public = 0usize;
     let mut untracked_private = 0usize;
     let mut untracked_by_file: BTreeMap<String, Vec<UntrackedSymbolItem>> = BTreeMap::new();
+    let mut file_untracked_counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
 
     for sym in &index.symbols {
-        let explicitly_ignored = index
-            .ignored_symbol_spans
-            .iter()
-            .any(|(f, s, e)| f == &sym.file && *s <= sym.start_line && sym.end_line <= *e);
+        if !matches_path_filters(&sym.file, &filter_paths) {
+            continue;
+        }
+        let explicitly_ignored =
+            ignored_spans_by_file
+                .get(sym.file.as_str())
+                .is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|&(s, e)| s <= sym.start_line && sym.end_line <= e)
+                });
         if explicitly_ignored {
             continue;
         }
 
-        let directly_scoped = index.scopes.values().any(|s| {
-            s.span.file == sym.file
-                && s.boundary_style != BoundaryStyle::WholeFile
+        let file_scopes = scopes_by_file
+            .get(sym.file.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        let directly_scoped = file_scopes.iter().any(|s| {
+            s.boundary_style != BoundaryStyle::WholeFile
                 && s.kind != "module"
                 && s.span.start_line <= sym.start_line
                 && s.span.end_line >= sym.end_line
@@ -1274,9 +1421,8 @@ fn cmd_status(
             continue;
         }
 
-        let governed_by_file_scope = index.scopes.values().any(|s| {
-            s.span.file == sym.file
-                && (s.boundary_style == BoundaryStyle::WholeFile || s.kind == "module")
+        let governed_by_file_scope = file_scopes.iter().any(|s| {
+            (s.boundary_style == BoundaryStyle::WholeFile || s.kind == "module")
                 && s.span.start_line <= sym.start_line
                 && s.span.end_line >= sym.end_line
         });
@@ -1314,10 +1460,13 @@ fn cmd_status(
             continue;
         }
 
+        let counts = file_untracked_counts.entry(sym.file.as_str()).or_default();
         if sym.is_public {
             untracked_public += 1;
+            counts.0 += 1;
         } else {
             untracked_private += 1;
+            counts.1 += 1;
         }
 
         if sym.is_public || all_symbols {
@@ -1334,6 +1483,82 @@ fn cmd_status(
         }
     }
 
+    let effective_summary_depth = summary_depth.unwrap_or_else(|| {
+        if filter_paths.is_empty() {
+            3
+        } else {
+            filter_paths
+                .iter()
+                .map(|fp| fp.split('/').count() + 1)
+                .max()
+                .unwrap_or(3)
+        }
+    });
+
+    let directory_summary = if show_summary {
+        let mut buckets: BTreeMap<String, (usize, usize, usize, usize)> = BTreeMap::new();
+        for rel in &index.scanned_file_paths {
+            if !matches_path_filters(rel, &filter_paths) {
+                continue;
+            }
+            let dir = directory_bucket(rel, effective_summary_depth);
+            let entry = buckets.entry(dir).or_default();
+            entry.0 += 1;
+            if governed_files_set.contains(rel.as_str()) {
+                entry.1 += 1;
+            }
+            if let Some(&(pub_c, priv_c)) = file_untracked_counts.get(rel.as_str()) {
+                entry.2 += pub_c;
+                entry.3 += priv_c;
+            }
+        }
+        let mut rows: Vec<DirectoryCoverageSummary> = buckets
+            .into_iter()
+            .map(|(directory, (scanned, governed, pub_syms, priv_syms))| {
+                let untracked_files = scanned.saturating_sub(governed);
+                let coverage_pct = (governed * 100)
+                    .checked_div(scanned)
+                    .map_or(100, |p| p.min(100) as u8);
+                DirectoryCoverageSummary {
+                    directory,
+                    scanned_files: scanned,
+                    governed_files: governed,
+                    untracked_files,
+                    coverage_pct,
+                    untracked_public_symbols: pub_syms,
+                    untracked_private_symbols: priv_syms,
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            b.untracked_public_symbols
+                .cmp(&a.untracked_public_symbols)
+                .then_with(|| b.untracked_files.cmp(&a.untracked_files))
+                .then_with(|| a.directory.cmp(&b.directory))
+        });
+        rows
+    } else {
+        Vec::new()
+    };
+
+    let filtered_scanned_files = if filter_paths.is_empty() {
+        index.scanned_files
+    } else {
+        index
+            .scanned_file_paths
+            .iter()
+            .filter(|f| matches_path_filters(f, &filter_paths))
+            .count()
+    };
+    let filtered_governed_files = if filter_paths.is_empty() {
+        governed_files_set.len()
+    } else {
+        governed_files_set
+            .iter()
+            .filter(|f| matches_path_filters(f, &filter_paths))
+            .count()
+    };
+
     let report = StatusReport {
         root: root.display().to_string(),
         cli_version: CLI_VERSION.to_string(),
@@ -1342,10 +1567,11 @@ fn cmd_status(
         project_name: cfg.project.name.clone(),
         mode: format!("{:?}", cfg.language.mode).to_lowercase(),
         language: cfg.intent.language.clone(),
-        scanned_files: index.scanned_files,
+        filter_paths: filter_paths.clone(),
+        scanned_files: filtered_scanned_files,
         scanned_by_ext,
         ignored_files: index.ignored_files.len(),
-        governed_files: governed_files_set.len(),
+        governed_files: filtered_governed_files,
         scope_count: index.scopes.len(),
         synced_scopes,
         unsynced_scopes,
@@ -1359,6 +1585,7 @@ fn cmd_status(
         file_scoped_symbols,
         untracked_public_symbols: untracked_public,
         untracked_private_symbols: untracked_private,
+        directory_summary,
         untracked_by_file,
     };
 
@@ -1380,6 +1607,9 @@ fn cmd_status(
                 health
             );
             outln!("{} {}", p.dim("Root:      "), report.root);
+            if !report.filter_paths.is_empty() {
+                outln!("Filter:     {}", report.filter_paths.join(", "));
+            }
             outln!(
                 "Versions:   cli v{} | annotation-spec v{} | .mela data-spec v{}",
                 report.cli_version,
@@ -1389,7 +1619,11 @@ fn cmd_status(
             outln!(
                 "Files:      {} scanned{}, {} with Scopes, {} ignored via @scope.ignore-file",
                 report.scanned_files,
-                format_ext_breakdown(&report.scanned_by_ext),
+                if report.filter_paths.is_empty() {
+                    format_ext_breakdown(&report.scanned_by_ext)
+                } else {
+                    String::new()
+                },
                 report.governed_files,
                 report.ignored_files
             );
@@ -1419,6 +1653,56 @@ fn cmd_status(
                     report.untracked_public_symbols,
                     report.untracked_private_symbols
                 );
+            }
+
+            if show_summary {
+                if report.directory_summary.is_empty() {
+                    outln!(
+                        "\n{}",
+                        p.dim("No scanned files matched the specified path filter.")
+                    );
+                } else {
+                    outln!(
+                        "\nDirectory Coverage Summary (depth {}, sorted by remaining untracked work):",
+                        effective_summary_depth
+                    );
+                    let dir_width = report
+                        .directory_summary
+                        .iter()
+                        .map(|d| d.directory.chars().count())
+                        .max()
+                        .unwrap_or(9)
+                        .clamp(12, 48);
+                    outln!(
+                        "  {}  {:>6}  {:>6}  {:>5}  {:>9}  {:>8}",
+                        pad_right("Directory", dir_width),
+                        "Files",
+                        "Scoped",
+                        "Cov%",
+                        "Untracked",
+                        "Pub Syms"
+                    );
+                    for row in &report.directory_summary {
+                        let cov = format!("{}%", row.coverage_pct);
+                        let cov_colored =
+                            if row.untracked_public_symbols == 0 && row.untracked_files == 0 {
+                                p.green(&format!("{cov:>5}"))
+                            } else if row.governed_files > 0 {
+                                p.yellow(&format!("{cov:>5}"))
+                            } else {
+                                p.dim(&format!("{cov:>5}"))
+                            };
+                        outln!(
+                            "  {}  {:>6}  {:>6}  {}  {:>9}  {:>8}",
+                            pad_right(&row.directory, dir_width),
+                            row.scanned_files,
+                            row.governed_files,
+                            cov_colored,
+                            row.untracked_files,
+                            row.untracked_public_symbols
+                        );
+                    }
+                }
             }
 
             if show_untracked || all_symbols {
@@ -1466,9 +1750,9 @@ fn cmd_status(
                         }
                     }
                 }
-            } else if report.untracked_public_symbols > 0 {
+            } else if !show_summary && report.untracked_public_symbols > 0 {
                 outln!(
-                    "Hint:       run `{bin_name} status --untracked` to inspect {} untracked public symbol(s).",
+                    "Hint:       run `{bin_name} status --summary` for directory coverage or `{bin_name} status --untracked [dir]` to inspect {} untracked public symbol(s).",
                     report.untracked_public_symbols
                 );
             }

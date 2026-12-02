@@ -2,6 +2,21 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [0.2.1] - 2026-12-02
+
+### Added
+- **Directory-level coverage summary & path filtering (`mela status --summary [dir]` / `mela status --untracked [dir]`)**:
+  - `mela status --summary` aggregates scanned files, governed files, coverage %, untracked files, and untracked public symbols grouped by directory (sorted by remaining untracked workload) with smart default `--depth` (`3`, or `filter_depth + 1` when filtering a subdirectory).
+  - Both `mela status --summary <dir>` and `mela status --untracked <dir>` accept positional directory/file path filters so large 1,000+ file repositories can plan and track progressive batch onboarding cleanly (available in both text and `--format json` via `directory_summary` / `filter_paths`).
+
+### Fixed
+- **Zero false-positive cross-file call warnings from private/local closures in `@scope.file` modules**:
+  - `check_ast_calls` now skips nested local closures/helpers declared inside another function body (e.g. `const onChange = ...` inside a React hook) and non-Go private symbols inside `WholeFile` scopes when resolving cross-file `UnreferencedCall` hints, while preserving Go same-package unexported symbol resolution.
+- **`O(symbols)` `mela status` classification**:
+  - Indexed Scopes and ignored symbol spans by file inside `cmd_status`, eliminating an $O(\text{symbols} \times \text{scopes})$ inner loop on large multi-thousand-symbol repositories.
+
+---
+
 ## [0.2.0] - 2026-12-02
 
 ### Added

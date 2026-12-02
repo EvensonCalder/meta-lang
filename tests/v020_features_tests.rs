@@ -841,8 +841,19 @@ export function handleB_{i}(v: number): number {{
     let ms_json: serde_json::Value = serde_json::from_str(&stdout(&melao_search)).unwrap();
     assert_eq!(ms_json["total_matches"], 3);
 
+    // 6. `mela status --summary` O(symbols) directory aggregation on the 250-file repo
+    let t5 = Instant::now();
+    let status_sum = run(MELA, root, &["status", "--summary", "--format", "json"]);
+    let status_summary_ms = t5.elapsed().as_millis();
+    assert!(status_sum.status.success(), "{}", stderr(&status_sum));
+    let st_json: serde_json::Value = serde_json::from_str(&stdout(&status_sum)).unwrap();
+    let dirs = st_json["directory_summary"].as_array().unwrap();
+    assert!(!dirs.is_empty());
+    assert_eq!(dirs[0]["directory"], "src/untracked");
+    assert_eq!(dirs[0]["untracked_public_symbols"], 20);
+
     eprintln!(
-        "[perf 250 files / 460 scopes] mela search --text (rare): {search_rare_ms}ms | (broad): {search_broad_ms}ms | inspect --code: {inspect_ms}ms | impact --code: {impact_ms}ms | melao search --text: {melao_search_ms}ms"
+        "[perf 250 files / 460 scopes] mela search --text (rare): {search_rare_ms}ms | (broad): {search_broad_ms}ms | inspect --code: {inspect_ms}ms | impact --code: {impact_ms}ms | status --summary: {status_summary_ms}ms | melao search --text: {melao_search_ms}ms"
     );
 
     // Generous ceilings for unoptimized debug binary (release is typically <50-150ms) while catching O(N^2) regressions.
@@ -864,7 +875,170 @@ export function handleB_{i}(v: number): number {{
         "mela impact --code too slow: {impact_ms}ms >= {ceiling_ms}ms"
     );
     assert!(
+        status_summary_ms < ceiling_ms,
+        "mela status --summary too slow: {status_summary_ms}ms >= {ceiling_ms}ms"
+    );
+    assert!(
         melao_search_ms < ceiling_ms,
         "melao search --text too slow: {melao_search_ms}ms >= {ceiling_ms}ms"
+    );
+}
+
+#[test]
+fn status_summary_and_directory_path_filtering() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("apps/web/src/components")).unwrap();
+    fs::create_dir_all(root.join("apps/web/src/hooks")).unwrap();
+    fs::create_dir_all(root.join("packages/sdk/src")).unwrap();
+
+    fs::write(
+        root.join("apps/web/src/components/Button.ts"),
+        "// @scope.file ui.button\n// @hash pending\n// Primary button component.\nexport function Button() { return 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("apps/web/src/components/Modal.ts"),
+        "export function Modal() { return 1 }\nexport function ModalHeader() { return 2 }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("apps/web/src/hooks/useTheme.ts"),
+        "export function useTheme() { return 'dark' }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("packages/sdk/src/client.ts"),
+        "export function connect() {}\nexport function disconnect() {}\nexport function send() {}\n",
+    )
+    .unwrap();
+
+    assert!(run(MELA, root, &["hash", "--write"]).status.success());
+
+    // 1. Default `--summary` groups at depth 3, sorted by untracked public symbols DESC
+    let sum_out = run(MELA, root, &["status", "--summary", "--format", "json"]);
+    assert!(sum_out.status.success(), "{}", stderr(&sum_out));
+    let j: serde_json::Value = serde_json::from_str(&stdout(&sum_out)).unwrap();
+    let rows = j["directory_summary"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["directory"], "apps/web/src");
+    assert_eq!(rows[0]["scanned_files"], 3);
+    assert_eq!(rows[0]["governed_files"], 1);
+    assert_eq!(rows[0]["untracked_files"], 2);
+    assert_eq!(rows[0]["coverage_pct"], 33);
+    assert_eq!(rows[0]["untracked_public_symbols"], 3);
+    assert_eq!(rows[1]["directory"], "packages/sdk/src");
+    assert_eq!(rows[1]["untracked_public_symbols"], 3);
+
+    // 2. Filtering `--summary apps/web/src` auto-drills to depth 4 (`components` vs `hooks`)
+    let drill = run(
+        MELA,
+        root,
+        &["status", "--summary", "apps/web/src", "--format", "json"],
+    );
+    assert!(drill.status.success(), "{}", stderr(&drill));
+    let dj: serde_json::Value = serde_json::from_str(&stdout(&drill)).unwrap();
+    assert_eq!(dj["filter_paths"], serde_json::json!(["apps/web/src"]));
+    let drows = dj["directory_summary"].as_array().unwrap();
+    assert_eq!(drows.len(), 2);
+    assert_eq!(drows[0]["directory"], "apps/web/src/components");
+    assert_eq!(drows[0]["untracked_public_symbols"], 2);
+    assert_eq!(drows[1]["directory"], "apps/web/src/hooks");
+    assert_eq!(drows[1]["untracked_public_symbols"], 1);
+
+    // 3. `--untracked apps/web/src/hooks` lists ONLY hooks and excludes sdk/components
+    let hooks_out = run(MELA, root, &["status", "--untracked", "apps/web/src/hooks"]);
+    assert!(hooks_out.status.success(), "{}", stderr(&hooks_out));
+    let hooks_text = stdout(&hooks_out);
+    assert!(hooks_text.contains("useTheme"), "{hooks_text}");
+    assert!(!hooks_text.contains("Modal"), "{hooks_text}");
+    assert!(!hooks_text.contains("disconnect"), "{hooks_text}");
+
+    // 4. Explicit `--depth 1` aggregates top-level buckets (`apps`, `packages`)
+    let d1 = run(
+        MELA,
+        root,
+        &["status", "--summary", "--depth", "1", "--format", "json"],
+    );
+    assert!(d1.status.success(), "{}", stderr(&d1));
+    let d1j: serde_json::Value = serde_json::from_str(&stdout(&d1)).unwrap();
+    let d1rows = d1j["directory_summary"].as_array().unwrap();
+    assert_eq!(d1rows[0]["directory"], "apps");
+    assert_eq!(d1rows[1]["directory"], "packages");
+}
+
+#[test]
+fn whole_file_private_and_local_closures_do_not_trigger_cross_file_false_positives() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+
+    fs::write(
+        root.join("src/hook.ts"),
+        r#"// @scope.file ui.hook
+// @hash pending
+// Hook with local closure `onChange`, unexported helper `cleanup`, and exported API `exportedApi`.
+function cleanup() {
+    return 0;
+}
+
+export function useHook() {
+    const onChange = () => cleanup();
+    return onChange;
+}
+
+export function exportedApi() {
+    return 42;
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("src/unrelated.ts"),
+        r#"// @scope.file core.unrelated
+// @hash pending
+// Unrelated module invoking its own local callback parameters `onChange` and `cleanup`.
+export function runWithCallbacks(onChange: () => void, cleanup: () => void) {
+    onChange();
+    cleanup();
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("src/real_caller.ts"),
+        r#"// @scope.file core.real_caller
+// @hash pending
+// Caller invoking `exportedApi` without declaring `@ref`.
+import { exportedApi } from "./hook";
+export function callExported() {
+    return exportedApi();
+}
+"#,
+    )
+    .unwrap();
+
+    assert!(run(MELA, root, &["hash", "--write"]).status.success());
+
+    let check = run(MELA, root, &["check", "--format", "json"]);
+    assert!(check.status.success(), "{}", stderr(&check));
+    let cj: serde_json::Value = serde_json::from_str(&stdout(&check)).unwrap();
+    let diags = cj["diagnostics"].as_array().unwrap();
+
+    assert!(
+        !diags
+            .iter()
+            .any(|d| d["file"].as_str() == Some("src/unrelated.ts")),
+        "private/local closures in WholeFile scope must not cause cross-file false positives: {diags:?}"
+    );
+    assert!(
+        diags.iter().any(|d| {
+            d["file"].as_str() == Some("src/real_caller.ts")
+                && d["code"].as_str() == Some("UNREFERENCED_CALL")
+                && d["message"].as_str().is_some_and(|m| m.contains("ui.hook"))
+        }),
+        "exported symbol in WholeFile scope must still flag UnreferencedCall: {diags:?}"
     );
 }

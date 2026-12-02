@@ -1,4 +1,4 @@
-# Meta-lang AI 协作与注释规范（tmp.Nag5hVAh54）
+# Meta-lang AI 协作与注释规范（tmp.N9KssnBqFC）
 
 本项目使用 `mela` 管理代码设计意图（`Intent`）与局部依赖版本（`Hash`）。已启用语言 AST 适配器：优先在声明（函数、结构体、类、模块）正上方书写 `@scope <id>`，或对任意片段使用 `@scope.begin <id> ... @scope.end`。
 
