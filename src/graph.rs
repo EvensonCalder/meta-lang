@@ -1,9 +1,9 @@
 // @scope.file core.graph
 // @hash sha256:bf8d16d10e4b87e9
 // @implements spec.architecture sha256:d279535e138ccd5f
-// @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:0962b45d68fe0215
-// @ref default core.model sha256:2582de1523e27248
+// @ref default core.config sha256:a4a15e135f20636d
+// @ref default core.index sha256:a936927b482a964d
+// @ref default core.model sha256:27080039033e61b9
 // Tarjan SCC cycle detector, bidirectional navigator, token-budgeted context builder, and optional inspect code/dep/caller snippet loader.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};

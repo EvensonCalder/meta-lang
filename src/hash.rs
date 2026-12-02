@@ -1,8 +1,8 @@
 // @scope.file core.hash
 // @hash sha256:322bf7ce71f6c7d3
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
-// @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.model sha256:2582de1523e27248
+// @ref default core.config sha256:a4a15e135f20636d
+// @ref default core.model sha256:27080039033e61b9
 // @ref default core.scanner sha256:5771b2461bf166f8
 // Deterministic `Normalize` + `ScopeHash` engine and bottom-up Scope `@hash` writer.
 

@@ -1042,3 +1042,131 @@ export function callExported() {
         "exported symbol in WholeFile scope must still flag UnreferencedCall: {diags:?}"
     );
 }
+
+#[test]
+fn v023_import_scoped_calls_and_builtin_receiver_filtering() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    assert!(
+        run(MELA, root, &["init", "--name", "import_scope_demo"])
+            .status
+            .success()
+    );
+
+    // Workspace monorepo layout with `@acme/sdk` local package + external `@xmpp/xml`
+    fs::create_dir_all(root.join("packages/sdk/src")).unwrap();
+    fs::create_dir_all(root.join("apps/web/src")).unwrap();
+    fs::create_dir_all(root.join("native/src")).unwrap();
+
+    fs::write(
+        root.join("packages/sdk/package.json"),
+        r#"{ "name": "@acme/sdk", "version": "1.0.0" }"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("packages/sdk/src/xml.ts"),
+        r#"// @scope.file sdk.xml
+// @hash pending
+// Internal XML parser helper in the workspace SDK.
+export function parseXml(raw: string): string {
+    return raw.trim();
+}
+export function sdkHelper(): number {
+    return 42;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("packages/sdk/src/storage.ts"),
+        r#"// @scope.file sdk.connection.sm_session
+// @hash pending
+// Stream management persistence helper with generic method names.
+export class TrustRecordStore {
+    subscribe(_cb: () => void) {}
+    getState() { return {}; }
+    open() {}
+}
+export function cancel() {}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("apps/web/src/app.ts"),
+        r#"// @scope.file web.app
+// @hash pending
+// Web app calling external parseXml, local callback cancel, DOM globals, and workspace sdkHelper.
+import { parseXml } from "@xmpp/xml";
+import { sdkHelper } from "@acme/sdk";
+
+export function boot(cancel: () => void, store: { subscribe: () => void }, connectionStore: { getState: () => void }) {
+    parseXml("<x/>");
+    cancel();
+    indexedDB.open("db");
+    store.subscribe();
+    connectionStore.getState();
+    return sdkHelper();
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("native/src/startup_recovery.rs"),
+        r#"// @scope.file native.startup_recovery
+// @hash pending
+// Startup timing tracker.
+pub struct StartupRecovery;
+impl StartupRecovery {
+    pub fn elapsed(&self) -> u64 { 0 }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("native/src/dns.rs"),
+        r#"// @scope.file native.dns
+// @hash pending
+// DNS lookup timing using std::time::Instant::elapsed.
+use std::time::Instant;
+pub fn resolve() -> u128 {
+    let start = Instant::now();
+    start.elapsed().as_millis()
+}
+"#,
+    )
+    .unwrap();
+
+    assert!(run(MELA, root, &["hash", "--write"]).status.success());
+
+    let check = run(MELA, root, &["check", "--strict", "--format", "json"]);
+    assert!(check.status.success(), "{}", stderr(&check));
+    let cj: serde_json::Value = serde_json::from_str(&stdout(&check)).unwrap();
+    let diags = cj["diagnostics"].as_array().unwrap();
+
+    // 1. Real workspace package call `sdkHelper()` MUST still be reported for `web.app -> sdk.xml`
+    assert!(
+        diags.iter().any(|d| {
+            d["file"].as_str() == Some("apps/web/src/app.ts")
+                && d["code"].as_str() == Some("UNREFERENCED_CALL")
+                && d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("sdkHelper") && m.contains("sdk.xml"))
+        }),
+        "workspace package import call `sdkHelper` must still be flagged: {diags:?}"
+    );
+    // 2. External `parseXml`, unimported local `cancel()`, `indexedDB.open()`, `store.subscribe()`,
+    //    `connectionStore.getState()`, and Rust `start.elapsed()` must NOT trigger false positives!
+    assert!(
+        !diags.iter().any(|d| {
+            d["message"].as_str().is_some_and(|m| {
+                m.contains("parseXml")
+                    || m.contains("cancel")
+                    || m.contains("indexedDB.open")
+                    || m.contains("store.subscribe")
+                    || m.contains("connectionStore.getState")
+                    || m.contains("start.elapsed")
+            })
+        }),
+        "external imports, unimported ES-module bare calls, DOM globals, generic owner nouns, and stdlib elapsed must not false-positive: {diags:?}"
+    );
+}

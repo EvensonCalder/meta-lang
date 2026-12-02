@@ -2,6 +2,19 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [0.2.3] - 2026-12-02
+
+### Improved
+- **Import-aware cross-file call resolution & monorepo workspace package detection**:
+  - Tree-sitter adapters (`ts`/`tsx`/`js`, `rs`, `py`, `go`) now extract file-level import declarations (`FileImport`), and `ExternalDepsIndex` discovers workspace/local package names across scanned `package.json`, `Cargo.toml`, and `go.mod` manifests.
+  - Bare and qualified calls bound to external packages (e.g. `import { parseXml } from '@xmpp/xml'`, `use std::time::Instant`) or browser/Node/Rust runtime globals (`indexedDB`, `localStorage`, `window`, `document`, `std`, etc.) are automatically excluded from internal `UnreferencedCall` matching.
+  - In JS/TS ES modules with explicit imports, bare cross-file calls are scoped to imported bindings and resolved relative/barrel targets so local parameters/closures (e.g. `cancel()`) no longer collide with unrelated exported functions, and multi-candidate receiver matches disambiguate using imported targets.
+- **Sharper receiver heuristic & expanded standard built-in `ignore_calls`**:
+  - `WholeFile` scope candidates no longer inherit unrelated ancestor segments from dot-separated Scope IDs, prefix matching in `CandidateInfo::addressed_by` enforces a balanced 2:1 length ratio (preventing `start` -> `startup_recovery` or `index` -> `indexeddb_storage_backend` collisions), and `push_owner_words` skips overly generic single nouns (`store`, `state`, `cache`, `observer`, `manager`, etc.).
+  - Expanded default `[validation] ignore_calls` with standard JS/TS/DOM collection & observer built-ins (`get`, `has`, `delete`, `clear`, `map`, `filter`, `observe`, `unobserve`, `addEventListener`, etc.) and Rust `std` ubiquitous methods (`elapsed`, `iter`, `collect`, `insert`, `remove`, etc.).
+
+---
+
 ## [0.2.2] - 2026-12-02
 
 ### Added

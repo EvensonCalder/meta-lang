@@ -2,10 +2,10 @@
 // @hash sha256:4c55f96db2dc181c
 // @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.brownfield sha256:4e5b07c8e9446a1f
-// @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:0962b45d68fe0215
+// @ref default core.config sha256:a4a15e135f20636d
+// @ref default core.index sha256:a936927b482a964d
 // @ref default core.hash sha256:322bf7ce71f6c7d3
-// @ref default core.validator sha256:5539c7fc047d500d
+// @ref default core.validator sha256:6f7553131b5c6ff6
 // @ref default core.graph sha256:bf8d16d10e4b87e9
 // @ref default core.prompt sha256:5c81aced6b64749d
 // @ref default render.dispatch sha256:7b979e602e73e21f

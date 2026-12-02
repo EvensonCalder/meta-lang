@@ -1,12 +1,12 @@
 // @scope.file core.validator
-// @hash sha256:5539c7fc047d500d
+// @hash sha256:6f7553131b5c6ff6
 // @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
-// @ref default adapter.dispatch sha256:daa9fbd7b4fdfea2
-// @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.external sha256:5337921a5c4aff6a
-// @ref default core.index sha256:0962b45d68fe0215
-// @ref default core.model sha256:2582de1523e27248
+// @ref default adapter.dispatch sha256:5030523d41cd065f
+// @ref default core.config sha256:a4a15e135f20636d
+// @ref default core.external sha256:863d3ff5df01ea56
+// @ref default core.index sha256:a936927b482a964d
+// @ref default core.model sha256:27080039033e61b9
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -20,8 +20,8 @@ use crate::config::{
 };
 use crate::index::ProjectIndex;
 use crate::model::{
-    AstSymbol, BoundaryStyle, DetectedCall, Diagnostic, DiagnosticCode, Scope, Severity,
-    hashes_match,
+    AstSymbol, BoundaryStyle, DetectedCall, Diagnostic, DiagnosticCode, FileImport, Scope,
+    Severity, hashes_match,
 };
 use crate::{ANNOTATION_SPEC_VERSION, DATA_SPEC_VERSION};
 
@@ -945,6 +945,38 @@ fn norm_ident(s: &str) -> String {
         .collect()
 }
 
+fn is_generic_owner_word(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "state"
+            | "store"
+            | "cache"
+            | "observer"
+            | "manager"
+            | "service"
+            | "handler"
+            | "controller"
+            | "provider"
+            | "context"
+            | "config"
+            | "local"
+            | "index"
+            | "base"
+            | "mock"
+            | "fake"
+            | "demo"
+            | "test"
+            | "data"
+            | "item"
+            | "value"
+            | "event"
+            | "error"
+            | "backend"
+            | "storage"
+            | "plugin"
+    )
+}
+
 fn push_owner_words(raw_names: &mut Vec<String>, owner: &str) {
     let chars: Vec<char> = owner.chars().collect();
     let mut start = 0usize;
@@ -956,7 +988,7 @@ fn push_owner_words(raw_names: &mut Vec<String>, owner: &str) {
             || (prev.is_uppercase() && curr.is_uppercase() && next_is_lower)
         {
             let word: String = chars[start..i].iter().collect();
-            if word.len() >= 3 {
+            if word.len() >= 3 && !is_generic_owner_word(&word) {
                 raw_names.push(word);
             }
             start = i;
@@ -964,7 +996,7 @@ fn push_owner_words(raw_names: &mut Vec<String>, owner: &str) {
     }
     if start > 0 && start < chars.len() {
         let word: String = chars[start..].iter().collect();
-        if word.len() >= 3 {
+        if word.len() >= 3 && !is_generic_owner_word(&word) {
             raw_names.push(word);
         }
     }
@@ -1075,7 +1107,10 @@ impl CandidateInfo {
                 return None;
             }
             let owner_name = owner.as_ref()?;
-            let mut raw_names: Vec<String> = scope.id.split('.').map(str::to_string).collect();
+            let mut raw_names: Vec<String> = Vec::new();
+            if let Some(leaf) = scope.id.rsplit('.').next() {
+                raw_names.push(leaf.to_string());
+            }
             raw_names.push(file_stem.to_string());
             raw_names.push(owner_name.clone());
             push_owner_words(&mut raw_names, owner_name);
@@ -1092,7 +1127,10 @@ impl CandidateInfo {
         if !matches!(sym.kind.as_str(), "fn" | "class") {
             return None;
         }
-        let mut raw_names: Vec<String> = scope.id.split('.').map(str::to_string).collect();
+        let mut raw_names: Vec<String> = Vec::new();
+        if let Some(leaf) = scope.id.rsplit('.').next() {
+            raw_names.push(leaf.to_string());
+        }
         raw_names.push(file_stem.to_string());
         push_module_dir_name(&mut raw_names, &scope.span.file, file_stem);
         raw_names.extend(namespace.cloned());
@@ -1116,7 +1154,11 @@ impl CandidateInfo {
         }
         if n.len() >= 3 {
             return self.names.iter().any(|cand| {
-                cand.len() >= 5 && (cand.starts_with(&n) || n.starts_with(cand.as_str()))
+                let min_len = n.len().min(cand.len());
+                let max_len = n.len().max(cand.len());
+                cand.len() >= 5
+                    && min_len * 2 >= max_len
+                    && (cand.starts_with(&n) || n.starts_with(cand.as_str()))
             });
         }
         false
@@ -1177,6 +1219,413 @@ fn classify_qualifier(call: &DetectedCall) -> Qualifier<'_> {
     Qualifier::Named(q)
 }
 
+fn is_js_ts_file(path: &str) -> bool {
+    matches!(
+        path.rsplit('.').next(),
+        Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
+    )
+}
+
+fn is_builtin_global_receiver(file: &str, root_ident: &str) -> bool {
+    if is_js_ts_file(file) {
+        return matches!(
+            root_ident,
+            "console"
+                | "Math"
+                | "Object"
+                | "Array"
+                | "JSON"
+                | "Promise"
+                | "Date"
+                | "Number"
+                | "String"
+                | "Boolean"
+                | "RegExp"
+                | "Error"
+                | "Map"
+                | "Set"
+                | "WeakMap"
+                | "WeakSet"
+                | "Symbol"
+                | "Reflect"
+                | "Proxy"
+                | "Intl"
+                | "URL"
+                | "URLSearchParams"
+                | "Headers"
+                | "Request"
+                | "Response"
+                | "AbortController"
+                | "AbortSignal"
+                | "FormData"
+                | "Blob"
+                | "File"
+                | "FileReader"
+                | "TextEncoder"
+                | "TextDecoder"
+                | "WebSocket"
+                | "EventSource"
+                | "BroadcastChannel"
+                | "MessageChannel"
+                | "Notification"
+                | "Worker"
+                | "SharedWorker"
+                | "ServiceWorker"
+                | "Performance"
+                | "ResizeObserver"
+                | "IntersectionObserver"
+                | "MutationObserver"
+                | "indexedDB"
+                | "localStorage"
+                | "sessionStorage"
+                | "navigator"
+                | "window"
+                | "document"
+                | "location"
+                | "history"
+                | "performance"
+                | "crypto"
+                | "globalThis"
+                | "process"
+                | "Buffer"
+        );
+    }
+    if file.ends_with(".rs") {
+        return matches!(root_ident, "std" | "core" | "alloc");
+    }
+    false
+}
+
+fn ts_package_name(spec: &str) -> &str {
+    if let Some(rest) = spec.strip_prefix('@') {
+        let mut parts = rest.splitn(3, '/');
+        match (parts.next(), parts.next()) {
+            (Some(scope), Some(pkg)) => &spec[..1 + scope.len() + 1 + pkg.len()],
+            _ => spec,
+        }
+    } else {
+        spec.split('/').next().unwrap_or(spec)
+    }
+}
+
+fn normalize_slash_path(raw: &str) -> String {
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            s => stack.push(s),
+        }
+    }
+    stack.join("/")
+}
+
+fn resolve_ts_specifier(
+    caller_file: &str,
+    spec: &str,
+    all_files: &HashSet<&str>,
+    src_roots: &[String],
+) -> Option<String> {
+    let candidates_base: Vec<String> = if spec.starts_with('.') {
+        let dir = parent_dir(caller_file);
+        let joined = if dir.is_empty() {
+            spec.to_string()
+        } else {
+            format!("{dir}/{spec}")
+        };
+        vec![normalize_slash_path(&joined)]
+    } else {
+        let sub = spec
+            .strip_prefix("@/")
+            .or_else(|| spec.strip_prefix("~/"))?;
+        // Match nearest enclosing `src/` root first, then any project `src/` root
+        let mut bases = Vec::new();
+        for root in src_roots {
+            if caller_file.starts_with(root.as_str()) {
+                bases.push(normalize_slash_path(&format!("{root}{sub}")));
+            }
+        }
+        for root in src_roots {
+            let b = normalize_slash_path(&format!("{root}{sub}"));
+            if !bases.contains(&b) {
+                bases.push(b);
+            }
+        }
+        bases
+    };
+
+    for base in candidates_base {
+        if all_files.contains(base.as_str()) {
+            return Some(base);
+        }
+        let stem = base
+            .strip_suffix(".mjs")
+            .or_else(|| base.strip_suffix(".cjs"))
+            .or_else(|| base.strip_suffix(".mts"))
+            .or_else(|| base.strip_suffix(".cts"))
+            .or_else(|| base.strip_suffix(".tsx"))
+            .or_else(|| base.strip_suffix(".jsx"))
+            .or_else(|| base.strip_suffix(".ts"))
+            .or_else(|| base.strip_suffix(".js"))
+            .unwrap_or(&base);
+        for suffix in [
+            ".ts",
+            ".tsx",
+            ".js",
+            ".jsx",
+            ".mts",
+            ".mjs",
+            ".cts",
+            ".cjs",
+            "/index.ts",
+            "/index.tsx",
+            "/index.js",
+            "/index.jsx",
+        ] {
+            let cand = format!("{stem}{suffix}");
+            if all_files.contains(cand.as_str()) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+struct FileImportContext {
+    has_imports: bool,
+    has_internal_wildcard: bool,
+    external_bindings: HashSet<String>,
+    internal_bindings: HashSet<String>,
+    /// Local binding name -> directly resolved file (if relative import resolved to a scanned file).
+    symbol_target_files: HashMap<String, Vec<String>>,
+    /// All directly resolved relative target files.
+    direct_files: HashSet<String>,
+    /// Workspace package names imported by this file (e.g. `@fluux/sdk`).
+    workspace_pkgs: HashSet<String>,
+}
+
+struct ImportResolver<'a> {
+    by_file: HashMap<&'a str, FileImportContext>,
+    all_files: HashSet<&'a str>,
+    src_roots: Vec<String>,
+    /// Maps workspace package name -> directory prefix (e.g. `@fluux/sdk` -> `packages/fluux-sdk/`).
+    pkg_dir_prefixes: HashMap<String, Vec<String>>,
+    raw_imports: &'a BTreeMap<String, Vec<FileImport>>,
+}
+
+impl<'a> ImportResolver<'a> {
+    fn build(index: &'a ProjectIndex) -> Self {
+        let all_files: HashSet<&str> = index
+            .scanned_file_paths
+            .iter()
+            .map(String::as_str)
+            .chain(index.scopes.values().map(|s| s.span.file.as_str()))
+            .collect();
+
+        // Collect unique `.../src/` roots for `@/` alias resolution
+        let mut src_roots_set: HashSet<String> = HashSet::new();
+        for f in &all_files {
+            if let Some(pos) = f.find("/src/") {
+                src_roots_set.insert(f[..pos + 5].to_string());
+            } else if f.starts_with("src/") {
+                src_roots_set.insert("src/".to_string());
+            }
+        }
+        let mut src_roots: Vec<String> = src_roots_set.into_iter().collect();
+        src_roots.sort();
+
+        // Collect top-level Python roots present in the repo so `import mypkg` isn't mistaken for external
+        let mut py_roots: HashSet<&str> = HashSet::new();
+        for f in &all_files {
+            if f.ends_with(".py") {
+                if let Some((top, _)) = f.split_once('/') {
+                    py_roots.insert(top);
+                } else if let Some(stem) = f.strip_suffix(".py") {
+                    py_roots.insert(stem);
+                }
+            }
+        }
+
+        // Map workspace package names -> directory prefixes by scanning scanned `package.json` paths
+        let mut pkg_dir_prefixes: HashMap<String, Vec<String>> = HashMap::new();
+        for f in &all_files {
+            if f == &"package.json" || f.ends_with("/package.json") {
+                let abs = index.root.join(f);
+                if let Ok(text) = fs::read_to_string(abs)
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+                    && let Some(name) = val.get("name").and_then(|v| v.as_str())
+                {
+                    let dir = parent_dir(f);
+                    let prefix = if dir.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{dir}/")
+                    };
+                    pkg_dir_prefixes
+                        .entry(name.to_string())
+                        .or_default()
+                        .push(prefix);
+                }
+            }
+        }
+
+        let local_pkgs = &index.external_deps.local_packages;
+        let go_namespaces: HashSet<&str> =
+            index.file_namespaces.values().map(String::as_str).collect();
+        let mut by_file: HashMap<&'a str, FileImportContext> = HashMap::new();
+
+        for (file, imports) in &index.file_imports {
+            let mut ctx = FileImportContext {
+                has_imports: !imports.is_empty(),
+                ..FileImportContext::default()
+            };
+            let is_ts = is_js_ts_file(file);
+            let is_rs = file.ends_with(".rs");
+            let is_py = file.ends_with(".py");
+            let is_go = file.ends_with(".go");
+
+            for imp in imports {
+                let is_internal = if imp.is_relative {
+                    true
+                } else if is_ts {
+                    let pkg = ts_package_name(&imp.source);
+                    local_pkgs.contains(pkg)
+                } else if is_rs {
+                    local_pkgs.contains(imp.source.as_str())
+                } else if is_py {
+                    let top = imp.source.split('.').next().unwrap_or("");
+                    py_roots.contains(top) || local_pkgs.contains(top)
+                } else if is_go {
+                    let first_seg = imp.source.split('/').next().unwrap_or("");
+                    let is_stdlib = !first_seg.contains('.');
+                    if is_stdlib {
+                        false
+                    } else {
+                        local_pkgs
+                            .iter()
+                            .any(|m| imp.source == *m || imp.source.starts_with(&format!("{m}/")))
+                            || imp
+                                .symbols
+                                .iter()
+                                .any(|s| go_namespaces.contains(s.as_str()))
+                    }
+                } else {
+                    false
+                };
+
+                if is_internal {
+                    if imp.is_wildcard {
+                        ctx.has_internal_wildcard = true;
+                    }
+                    let resolved = if is_ts && imp.is_relative {
+                        resolve_ts_specifier(file, &imp.source, &all_files, &src_roots)
+                    } else {
+                        None
+                    };
+                    if let Some(ref rf) = resolved {
+                        ctx.direct_files.insert(rf.clone());
+                    } else if is_ts && !imp.is_relative {
+                        ctx.workspace_pkgs
+                            .insert(ts_package_name(&imp.source).to_string());
+                    }
+                    for sym in &imp.symbols {
+                        ctx.internal_bindings.insert(sym.clone());
+                        if let Some(ref rf) = resolved {
+                            ctx.symbol_target_files
+                                .entry(sym.clone())
+                                .or_default()
+                                .push(rf.clone());
+                        }
+                    }
+                } else {
+                    for sym in &imp.symbols {
+                        ctx.external_bindings.insert(sym.clone());
+                    }
+                }
+            }
+
+            // If a symbol is imported from both internal and external (rare), internal wins.
+            for sym in &ctx.internal_bindings {
+                ctx.external_bindings.remove(sym);
+            }
+            by_file.insert(file.as_str(), ctx);
+        }
+
+        Self {
+            by_file,
+            all_files,
+            src_roots,
+            pkg_dir_prefixes,
+            raw_imports: &index.file_imports,
+        }
+    }
+
+    fn is_external_binding(&self, file: &str, name: &str) -> bool {
+        self.by_file
+            .get(file)
+            .is_some_and(|ctx| ctx.external_bindings.contains(name))
+    }
+
+    fn expand_barrel_closure(&self, start_files: &[String]) -> HashSet<String> {
+        let mut visited: HashSet<String> = start_files.iter().cloned().collect();
+        let mut frontier: Vec<String> = start_files.to_vec();
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for f in &frontier {
+                if let Some(imps) = self.raw_imports.get(f.as_str()) {
+                    for imp in imps {
+                        if imp.is_relative
+                            && let Some(resolved) = resolve_ts_specifier(
+                                f,
+                                &imp.source,
+                                &self.all_files,
+                                &self.src_roots,
+                            )
+                            && visited.insert(resolved.clone())
+                        {
+                            next.push(resolved);
+                        }
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        visited
+    }
+
+    fn target_file_reachable(&self, caller_file: &str, target_file: &str) -> bool {
+        let Some(ctx) = self.by_file.get(caller_file) else {
+            return false;
+        };
+        if ctx.direct_files.contains(target_file) {
+            return true;
+        }
+        for pkg in &ctx.workspace_pkgs {
+            if let Some(prefixes) = self.pkg_dir_prefixes.get(pkg)
+                && prefixes
+                    .iter()
+                    .any(|p| p.is_empty() || target_file.starts_with(p.as_str()))
+            {
+                return true;
+            }
+        }
+        if !ctx.direct_files.is_empty() {
+            let seeds: Vec<String> = ctx.direct_files.iter().cloned().collect();
+            let closure = self.expand_barrel_closure(&seeds);
+            if closure.contains(target_file) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 fn check_ast_calls(
     index: &ProjectIndex,
     cfg: &MelaConfig,
@@ -1184,6 +1633,7 @@ fn check_ast_calls(
     ignored_spans_by_file: &HashMap<&str, Vec<(usize, usize)>>,
     diags: &mut Vec<Diagnostic>,
 ) {
+    let import_resolver = ImportResolver::build(index);
     let ref_pairs: HashSet<(&str, &str)> = index
         .references
         .iter()
@@ -1403,6 +1853,15 @@ fn check_ast_calls(
             }
             Qualifier::Named(qual) => {
                 let stripped_qual = strip_call_and_index_args(qual);
+                let root_seg = stripped_qual
+                    .split([':', '.'])
+                    .find(|seg| !seg.is_empty())
+                    .unwrap_or(&stripped_qual);
+                if is_builtin_global_receiver(&call.file, root_seg)
+                    || import_resolver.is_external_binding(&call.file, root_seg)
+                {
+                    continue;
+                }
                 let last_seg = stripped_qual
                     .rsplit([':', '.'])
                     .find(|seg| !seg.is_empty())
@@ -1419,6 +1878,19 @@ fn check_ast_calls(
                     .filter(|c| c.info.addressed_by(last_seg))
                     .map(|c| c.scope)
                     .collect();
+                if matched.len() > 1 && is_js_ts_file(&call.file) {
+                    let imported_only: Vec<&Scope> = matched
+                        .iter()
+                        .copied()
+                        .filter(|s| {
+                            s.span.file == call.file
+                                || import_resolver.target_file_reachable(&call.file, &s.span.file)
+                        })
+                        .collect();
+                    if !imported_only.is_empty() {
+                        matched = imported_only;
+                    }
+                }
                 if matched.is_empty() && call.file.ends_with(".go") {
                     let norm_seg = norm_ident(last_seg);
                     if !norm_seg.is_empty() {
@@ -1451,6 +1923,12 @@ fn check_ast_calls(
                 }
             }
             Qualifier::None { from_module_path } => {
+                if !from_module_path
+                    && (is_builtin_global_receiver(&call.file, &call.short_name)
+                        || import_resolver.is_external_binding(&call.file, &call.short_name))
+                {
+                    continue;
+                }
                 let syms = file_syms(&call.file);
                 let is_go = call.file.ends_with(".go");
                 let reachable: Vec<&CandidateEntry<'_>> = candidates
@@ -1476,6 +1954,45 @@ fn check_ast_calls(
                     .collect();
                 if !from_module_path && !same_file.is_empty() {
                     same_file
+                } else if !from_module_path
+                    && is_js_ts_file(&call.file)
+                    && let Some(imp_ctx) = import_resolver.by_file.get(call.file.as_str())
+                    && imp_ctx.has_imports
+                {
+                    // In a JS/TS ES module with imports, a bare cross-file call must be imported
+                    // (either by name or via wildcard/dynamic import); otherwise it is a local
+                    // parameter/variable/closure or runtime global.
+                    if let Some(target_files) = imp_ctx.symbol_target_files.get(&call.short_name) {
+                        let closure = import_resolver.expand_barrel_closure(target_files);
+                        let narrowed_by_import: Vec<&Scope> = reachable
+                            .iter()
+                            .filter(|c| closure.contains(&c.scope.span.file))
+                            .map(|c| c.scope)
+                            .collect();
+                        if !narrowed_by_import.is_empty() {
+                            narrowed_by_import
+                        } else {
+                            Vec::new()
+                        }
+                    } else if imp_ctx.internal_bindings.contains(&call.short_name)
+                        || imp_ctx.has_internal_wildcard
+                    {
+                        let imported_only: Vec<&Scope> = reachable
+                            .iter()
+                            .filter(|c| {
+                                import_resolver
+                                    .target_file_reachable(&call.file, &c.scope.span.file)
+                            })
+                            .map(|c| c.scope)
+                            .collect();
+                        if !imported_only.is_empty() {
+                            imported_only
+                        } else {
+                            reachable.into_iter().map(|c| c.scope).collect()
+                        }
+                    } else {
+                        Vec::new()
+                    }
                 } else {
                     reachable.into_iter().map(|c| c.scope).collect()
                 }

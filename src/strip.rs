@@ -2,10 +2,10 @@
 // @hash sha256:5f40fa5a0c0fadc7
 // @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.brownfield sha256:4e5b07c8e9446a1f
-// @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:0962b45d68fe0215
+// @ref default core.config sha256:a4a15e135f20636d
+// @ref default core.index sha256:a936927b482a964d
 // @ref default core.scanner sha256:5771b2461bf166f8
-// @ref default adapter.zero sha256:c0e38750a69a090d
+// @ref default adapter.zero sha256:74fe39c7e9468969
 // Clean-tree exporter (`mela strip` / `melao strip`) that removes Meta-lang directives while preserving all ordinary comments, strings, and project files.
 
 use std::fs;

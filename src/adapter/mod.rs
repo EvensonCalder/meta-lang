@@ -1,10 +1,10 @@
 // @scope.file adapter.dispatch
-// @hash sha256:daa9fbd7b4fdfea2
+// @hash sha256:5030523d41cd065f
 // @implements spec.architecture sha256:d279535e138ccd5f
-// @ref default adapter.treesitter sha256:a2ae7b2cc2cf3547
-// @ref default adapter.zero sha256:c0e38750a69a090d
-// @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.model sha256:2582de1523e27248
+// @ref default adapter.treesitter sha256:98903f89e35a86f9
+// @ref default adapter.zero sha256:74fe39c7e9468969
+// @ref default core.config sha256:a4a15e135f20636d
+// @ref default core.model sha256:27080039033e61b9
 // @ref default core.scanner sha256:5771b2461bf166f8
 // Dispatches file analysis between Tree-sitter language adapters and `zero` mode.
 
@@ -18,7 +18,7 @@ use std::path::Path;
 use crate::config::AdapterMode;
 use crate::config::MelaConfig;
 use crate::model::{
-    AstSymbol, BoundaryStyle, DetectedCall, Diagnostic, DiagnosticCode, Scope, Severity,
+    AstSymbol, BoundaryStyle, DetectedCall, Diagnostic, DiagnosticCode, FileImport, Scope, Severity,
 };
 use crate::scanner::{CommentSyntax, LineSlice, split_lines_with_offsets};
 
@@ -27,6 +27,7 @@ pub struct AdapterAnalysis {
     pub adapter_name: &'static str,
     pub symbols: Vec<AstSymbol>,
     pub calls: Vec<DetectedCall>,
+    pub imports: Vec<FileImport>,
     pub diagnostics: Vec<Diagnostic>,
     /// Declared package/namespace of the file (Go `package` clause).
     pub namespace: Option<String>,

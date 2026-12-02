@@ -1,8 +1,8 @@
 // @scope.file adapter.treesitter
-// @hash sha256:a2ae7b2cc2cf3547
+// @hash sha256:98903f89e35a86f9
 // @implements spec.architecture sha256:d279535e138ccd5f
-// @ref default adapter.zero sha256:c0e38750a69a090d
-// @ref default core.model sha256:2582de1523e27248
+// @ref default adapter.zero sha256:74fe39c7e9468969
+// @ref default core.model sha256:27080039033e61b9
 // @ref default core.scanner sha256:5771b2461bf166f8
 // Tree-sitter AST adapter (`rust`/`py`/`go`/`ts`/`js`) for spans, calls, and literal masks.
 
@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use tree_sitter::{Node, Parser, Tree};
 
 use crate::adapter::AdapterAnalysis;
-use crate::model::{AstSymbol, DetectedCall};
+use crate::model::{AstSymbol, DetectedCall, FileImport};
 use crate::scanner::{LineSlice, split_lines_with_offsets};
 
 #[derive(Default)]
@@ -126,6 +126,7 @@ pub fn analyze_single_pass(
         adapter_name,
         symbols: Vec::new(),
         calls: Vec::new(),
+        imports: Vec::new(),
         diagnostics: Vec::new(),
         namespace: None,
     };
@@ -284,6 +285,23 @@ fn extract_rust_node(
                 end_byte: line_end_byte(lines, end_line, node.end_byte()),
                 receiver: None,
                 owner: None,
+            });
+        }
+    }
+
+    if k == "use_declaration" {
+        extract_rust_use_declaration(node, src, &mut out.imports);
+    } else if k == "mod_item"
+        && node.child_by_field_name("body").is_none()
+        && let Some(name_node) = node.child_by_field_name("name")
+    {
+        let mod_name = node_text(name_node, src).trim().to_string();
+        if !mod_name.is_empty() {
+            out.imports.push(FileImport {
+                source: format!("mod::{mod_name}"),
+                symbols: vec![mod_name],
+                is_wildcard: false,
+                is_relative: true,
             });
         }
     }
@@ -469,6 +487,10 @@ fn extract_python_node(
         }
     }
 
+    if k == "import_statement" || k == "import_from_statement" {
+        extract_python_import(node, src, &mut out.imports);
+    }
+
     if k == "call"
         && let Some(func) = node.child_by_field_name("function")
         && let Some(call) = parse_call_target(func, rel_path, src)
@@ -604,6 +626,9 @@ fn extract_go_node(
             {
                 out.calls.push(call);
             }
+        }
+        "import_spec" => {
+            extract_go_import_spec(node, src, &mut out.imports);
         }
         "package_clause" => {
             let mut c = node.walk();
@@ -806,11 +831,21 @@ fn extract_ts_js_node(
         }
     }
 
+    if k == "import_statement" {
+        extract_ts_import_statement(node, src, &mut out.imports);
+    } else if k == "export_statement" && node.child_by_field_name("source").is_some() {
+        extract_ts_reexport_statement(node, src, &mut out.imports);
+    }
+
     if k == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
-        && let Some(call) = parse_call_target(func, rel_path, src)
     {
-        out.calls.push(call);
+        let func_txt = node_text(func, src).trim();
+        if func.kind() == "import" || func_txt == "require" {
+            extract_ts_dynamic_import(node, src, &mut out.imports);
+        } else if let Some(call) = parse_call_target(func, rel_path, src) {
+            out.calls.push(call);
+        }
     }
     // `new Foo(...)` instantiates a (possibly Scoped) class
     if k == "new_expression"
@@ -963,4 +998,406 @@ fn strip_generic_args(s: &str) -> String {
         i += 1;
     }
     out
+}
+
+fn unquote_import_string(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"'))
+            || (t.starts_with('\'') && t.ends_with('\''))
+            || (t.starts_with('`') && t.ends_with('`')))
+    {
+        t[1..t.len() - 1].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+fn is_ts_relative_specifier(spec: &str) -> bool {
+    spec.starts_with("./")
+        || spec.starts_with("../")
+        || spec == "."
+        || spec == ".."
+        || spec.starts_with("@/")
+        || spec.starts_with("~/")
+        || spec.starts_with('#')
+}
+
+fn extract_ts_import_statement(node: Node<'_>, src: &[u8], out: &mut Vec<FileImport>) {
+    let raw_stmt = node_text(node, src).trim_start();
+    // Skip pure type imports (`import type { Foo } from '...'`) so they don't shadow/claim runtime calls.
+    if raw_stmt.starts_with("import type ") || raw_stmt.starts_with("import type{") {
+        return;
+    }
+    let Some(source_node) = node.child_by_field_name("source") else {
+        return;
+    };
+    let source = unquote_import_string(node_text(source_node, src));
+    if source.is_empty() {
+        return;
+    }
+    let is_relative = is_ts_relative_specifier(&source);
+    let mut symbols = Vec::new();
+    let mut is_wildcard = false;
+
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        if ch.kind() == "import_clause" {
+            collect_ts_import_clause(ch, src, &mut symbols, &mut is_wildcard);
+        }
+    }
+
+    out.push(FileImport {
+        source,
+        symbols,
+        is_wildcard,
+        is_relative,
+    });
+}
+
+fn collect_ts_import_clause(
+    clause: Node<'_>,
+    src: &[u8],
+    symbols: &mut Vec<String>,
+    is_wildcard: &mut bool,
+) {
+    let mut c = clause.walk();
+    for ch in clause.children(&mut c) {
+        match ch.kind() {
+            "identifier" => {
+                let name = node_text(ch, src).trim();
+                if !name.is_empty() {
+                    symbols.push(name.to_string());
+                }
+            }
+            "namespace_import" => {
+                *is_wildcard = true;
+                let mut nc = ch.walk();
+                for nch in ch.children(&mut nc) {
+                    if nch.kind() == "identifier" {
+                        let name = node_text(nch, src).trim();
+                        if !name.is_empty() {
+                            symbols.push(name.to_string());
+                        }
+                    }
+                }
+            }
+            "named_imports" => {
+                let mut nc = ch.walk();
+                for spec in ch.children(&mut nc) {
+                    if spec.kind() == "import_specifier" {
+                        let raw_spec = node_text(spec, src).trim_start();
+                        if raw_spec.starts_with("type ") {
+                            continue;
+                        }
+                        let local = spec
+                            .child_by_field_name("alias")
+                            .or_else(|| spec.child_by_field_name("name"));
+                        if let Some(id) = local {
+                            let name = node_text(id, src).trim();
+                            if !name.is_empty() {
+                                symbols.push(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn extract_ts_reexport_statement(node: Node<'_>, src: &[u8], out: &mut Vec<FileImport>) {
+    let raw_stmt = node_text(node, src).trim_start();
+    if raw_stmt.starts_with("export type ") || raw_stmt.starts_with("export type{") {
+        return;
+    }
+    let Some(source_node) = node.child_by_field_name("source") else {
+        return;
+    };
+    let source = unquote_import_string(node_text(source_node, src));
+    if source.is_empty() {
+        return;
+    }
+    let is_relative = is_ts_relative_specifier(&source);
+    let mut symbols = Vec::new();
+    let mut is_wildcard = false;
+
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        match ch.kind() {
+            "*" | "namespace_export" => {
+                is_wildcard = true;
+            }
+            "export_clause" => {
+                let mut ec = ch.walk();
+                for spec in ch.children(&mut ec) {
+                    if spec.kind() == "export_specifier" {
+                        let raw_spec = node_text(spec, src).trim_start();
+                        if raw_spec.starts_with("type ") {
+                            continue;
+                        }
+                        let exported = spec
+                            .child_by_field_name("alias")
+                            .or_else(|| spec.child_by_field_name("name"));
+                        if let Some(id) = exported {
+                            let name = node_text(id, src).trim();
+                            if !name.is_empty() {
+                                symbols.push(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    out.push(FileImport {
+        source,
+        symbols,
+        is_wildcard,
+        is_relative,
+    });
+}
+
+fn extract_ts_dynamic_import(node: Node<'_>, src: &[u8], out: &mut Vec<FileImport>) {
+    let Some(args) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let mut c = args.walk();
+    for ch in args.children(&mut c) {
+        if matches!(ch.kind(), "string" | "template_string") {
+            let source = unquote_import_string(node_text(ch, src));
+            if !source.is_empty() && !source.contains("${") {
+                let is_relative = is_ts_relative_specifier(&source);
+                out.push(FileImport {
+                    source,
+                    symbols: Vec::new(),
+                    is_wildcard: true,
+                    is_relative,
+                });
+            }
+            break;
+        }
+    }
+}
+
+fn extract_rust_use_declaration(node: Node<'_>, src: &[u8], out: &mut Vec<FileImport>) {
+    let Some(arg) = node.child_by_field_name("argument") else {
+        return;
+    };
+    let mut symbols = Vec::new();
+    let mut is_wildcard = false;
+    let mut prefix_parts: Vec<String> = Vec::new();
+    collect_rust_use_tree(arg, src, &mut prefix_parts, &mut symbols, &mut is_wildcard);
+
+    let raw_arg = node_text(arg, src).trim().trim_start_matches("::");
+    let root_seg = raw_arg
+        .split("::")
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('{')
+        .trim();
+    let is_relative = matches!(root_seg, "crate" | "super" | "self");
+    let source = if !root_seg.is_empty() {
+        root_seg.to_string()
+    } else {
+        raw_arg.to_string()
+    };
+    if !source.is_empty() {
+        out.push(FileImport {
+            source,
+            symbols,
+            is_wildcard,
+            is_relative,
+        });
+    }
+}
+
+fn collect_rust_use_tree(
+    node: Node<'_>,
+    src: &[u8],
+    prefix: &mut Vec<String>,
+    symbols: &mut Vec<String>,
+    is_wildcard: &mut bool,
+) {
+    match node.kind() {
+        "identifier" => {
+            let name = node_text(node, src).trim();
+            if !name.is_empty() && name != "self" && name != "_" {
+                symbols.push(name.to_string());
+            }
+        }
+        "self" => {
+            if let Some(last) = prefix.last()
+                && !matches!(last.as_str(), "crate" | "super" | "self")
+            {
+                symbols.push(last.clone());
+            }
+        }
+        "scoped_identifier" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let name = node_text(name_node, src).trim();
+                if !name.is_empty() && name != "self" && name != "_" {
+                    symbols.push(name.to_string());
+                }
+            }
+        }
+        "use_as_clause" => {
+            if let Some(alias) = node.child_by_field_name("alias") {
+                let name = node_text(alias, src).trim();
+                if !name.is_empty() && name != "_" {
+                    symbols.push(name.to_string());
+                }
+            }
+        }
+        "use_wildcard" => {
+            *is_wildcard = true;
+        }
+        "scoped_use_list" => {
+            let saved_len = prefix.len();
+            if let Some(path) = node.child_by_field_name("path") {
+                for seg in node_text(path, src).split("::") {
+                    let s = seg.trim();
+                    if !s.is_empty() {
+                        prefix.push(s.to_string());
+                    }
+                }
+            }
+            if let Some(list) = node.child_by_field_name("list") {
+                collect_rust_use_tree(list, src, prefix, symbols, is_wildcard);
+            }
+            prefix.truncate(saved_len);
+        }
+        "use_list" => {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if !matches!(ch.kind(), "{" | "}" | ",") {
+                    collect_rust_use_tree(ch, src, prefix, symbols, is_wildcard);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_python_import(node: Node<'_>, src: &[u8], out: &mut Vec<FileImport>) {
+    match node.kind() {
+        "import_statement" => {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                match ch.kind() {
+                    "dotted_name" => {
+                        let source = node_text(ch, src).trim().to_string();
+                        if let Some(top) = source.split('.').next()
+                            && !top.is_empty()
+                        {
+                            out.push(FileImport {
+                                source: source.clone(),
+                                symbols: vec![top.to_string()],
+                                is_wildcard: false,
+                                is_relative: false,
+                            });
+                        }
+                    }
+                    "aliased_import" => {
+                        let source = ch
+                            .child_by_field_name("name")
+                            .map(|n| node_text(n, src).trim().to_string())
+                            .unwrap_or_default();
+                        let alias = ch
+                            .child_by_field_name("alias")
+                            .map(|n| node_text(n, src).trim().to_string())
+                            .unwrap_or_default();
+                        if !source.is_empty() && !alias.is_empty() {
+                            out.push(FileImport {
+                                source,
+                                symbols: vec![alias],
+                                is_wildcard: false,
+                                is_relative: false,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "import_from_statement" => {
+            let mod_node = node.child_by_field_name("module_name");
+            let source = mod_node
+                .map(|n| node_text(n, src).trim().to_string())
+                .unwrap_or_default();
+            let mod_id = mod_node.map(|n| n.id());
+            let is_relative = source.starts_with('.');
+            let mut symbols = Vec::new();
+            let mut is_wildcard = false;
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if Some(ch.id()) == mod_id {
+                    continue;
+                }
+                match ch.kind() {
+                    "wildcard_import" => {
+                        is_wildcard = true;
+                    }
+                    "dotted_name" => {
+                        let name = node_text(ch, src).trim();
+                        if !name.is_empty() {
+                            symbols.push(name.to_string());
+                        }
+                    }
+                    "aliased_import" => {
+                        if let Some(alias) = ch.child_by_field_name("alias") {
+                            let name = node_text(alias, src).trim();
+                            if !name.is_empty() {
+                                symbols.push(name.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !source.is_empty() || is_relative {
+                out.push(FileImport {
+                    source,
+                    symbols,
+                    is_wildcard,
+                    is_relative,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_go_import_spec(node: Node<'_>, src: &[u8], out: &mut Vec<FileImport>) {
+    let Some(path_node) = node.child_by_field_name("path") else {
+        return;
+    };
+    let source = unquote_import_string(node_text(path_node, src));
+    if source.is_empty() {
+        return;
+    }
+    let mut is_wildcard = false;
+    let mut symbols = Vec::new();
+    if let Some(name_node) = node.child_by_field_name("name") {
+        let alias = node_text(name_node, src).trim();
+        if alias == "." {
+            is_wildcard = true;
+        } else if alias != "_" && !alias.is_empty() {
+            symbols.push(alias.to_string());
+        }
+    } else if let Some(last) = source.rsplit('/').next()
+        && !last.is_empty()
+    {
+        symbols.push(last.to_string());
+    }
+    out.push(FileImport {
+        source,
+        symbols,
+        is_wildcard,
+        is_relative: false,
+    });
 }

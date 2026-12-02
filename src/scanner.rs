@@ -2,7 +2,7 @@
 // @hash sha256:5771b2461bf166f8
 // @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.brownfield sha256:4e5b07c8e9446a1f
-// @ref default adapter.zero sha256:c0e38750a69a090d
+// @ref default adapter.zero sha256:74fe39c7e9468969
 // Universal comment-directive scanner with literal/fence masking and custom tag prefixes.
 
 use std::path::Path;

@@ -1,11 +1,11 @@
 // @scope.file core.external
-// @hash sha256:5337921a5c4aff6a
+// @hash sha256:863d3ff5df01ea56
 // @implements spec.architecture sha256:d279535e138ccd5f
 // Parses Cargo, Python, Node, and Go manifests/lockfiles to verify `@ref pkg@ver`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,11 +13,18 @@ use serde::{Deserialize, Serialize};
 pub struct ExternalDepsIndex {
     /// Lowercased package name -> list of detected version strings and source manifest
     pub packages: HashMap<String, Vec<(String, String)>>,
+    /// Workspace/local package names declared by manifests in this repo (`package.json`, `Cargo.toml`, `go.mod`).
+    #[serde(default)]
+    pub local_packages: BTreeSet<String>,
     pub has_any_manifest: bool,
 }
 
 impl ExternalDepsIndex {
     pub fn scan_root(root: &Path) -> Self {
+        Self::scan_root_with_files(root, &[])
+    }
+
+    pub fn scan_root_with_files(root: &Path, files: &[PathBuf]) -> Self {
         let mut idx = ExternalDepsIndex::default();
 
         // 1. Cargo.lock & Cargo.toml
@@ -70,7 +77,58 @@ impl ExternalDepsIndex {
             parse_go_mod(&text, &mut idx);
         }
 
+        // 5. Discover workspace/subpackage names from scanned manifests (for import-scope classification)
+        for path in files {
+            let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            match fname {
+                "package.json" => {
+                    if let Ok(text) = fs::read_to_string(path)
+                        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+                        && let Some(name) = val.get("name").and_then(|v| v.as_str())
+                    {
+                        idx.add_local_package(name);
+                    }
+                }
+                "Cargo.toml" => {
+                    if let Ok(text) = fs::read_to_string(path)
+                        && let Ok(val) = toml::from_str::<toml::Value>(&text)
+                        && let Some(name) = val
+                            .get("package")
+                            .and_then(|p| p.get("name"))
+                            .and_then(|v| v.as_str())
+                    {
+                        idx.add_local_package(name);
+                        idx.add_local_package(&name.replace('-', "_"));
+                    }
+                }
+                "go.mod" => {
+                    if let Ok(text) = fs::read_to_string(path) {
+                        for raw_line in text.lines() {
+                            let line = raw_line.split("//").next().unwrap_or("").trim();
+                            if let Some(rest) = line.strip_prefix("module ") {
+                                let mod_path = rest.trim().trim_matches('"');
+                                if !mod_path.is_empty() {
+                                    idx.add_local_package(mod_path);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         idx
+    }
+
+    pub fn add_local_package(&mut self, name: &str) {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            self.local_packages.insert(trimmed.to_string());
+        }
     }
 
     pub fn add(&mut self, name: &str, version: &str, source: &str) {
@@ -415,6 +473,14 @@ fn parse_cargo_toml(text: &str, idx: &mut ExternalDepsIndex) {
     let Ok(val) = toml::from_str::<toml::Value>(text) else {
         return;
     };
+    if let Some(name) = val
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|v| v.as_str())
+    {
+        idx.add_local_package(name);
+        idx.add_local_package(&name.replace('-', "_"));
+    }
     for sec in ["dependencies", "dev-dependencies", "build-dependencies"] {
         if let Some(tbl) = val.get(sec).and_then(|v| v.as_table()) {
             extract_cargo_dep_table(tbl, idx);
@@ -443,6 +509,9 @@ fn parse_package_json(text: &str, idx: &mut ExternalDepsIndex) {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(text) else {
         return;
     };
+    if let Some(name) = val.get("name").and_then(|v| v.as_str()) {
+        idx.add_local_package(name);
+    }
     for sec in ["dependencies", "devDependencies", "peerDependencies"] {
         if let Some(obj) = val.get(sec).and_then(|v| v.as_object()) {
             for (name, ver) in obj {
@@ -521,6 +590,13 @@ fn parse_go_mod(text: &str, idx: &mut ExternalDepsIndex) {
     for raw_line in text.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
         if line.is_empty() {
+            continue;
+        }
+        if !in_require && let Some(rest) = line.strip_prefix("module ") {
+            let mod_path = rest.trim().trim_matches('"');
+            if !mod_path.is_empty() {
+                idx.add_local_package(mod_path);
+            }
             continue;
         }
         if !in_require && let Some(rest) = line.strip_prefix("go ") {

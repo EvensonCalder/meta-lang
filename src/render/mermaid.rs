@@ -1,7 +1,7 @@
 // @scope.file render.mermaid
 // @hash sha256:667afb4c4ec4e6ae
 // @ref default core.graph sha256:bf8d16d10e4b87e9
-// @ref default core.model sha256:2582de1523e27248
+// @ref default core.model sha256:27080039033e61b9
 // Exports graph topologies to Mermaid, Graphviz DOT, and Markdown architecture atlases.
 
 use std::collections::{BTreeMap, BTreeSet};

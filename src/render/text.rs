@@ -1,8 +1,8 @@
 // @scope.file render.text
 // @hash sha256:ea0d3334f7e58b98
 // @ref default core.graph sha256:bf8d16d10e4b87e9
-// @ref default core.model sha256:2582de1523e27248
-// @ref default core.validator sha256:5539c7fc047d500d
+// @ref default core.model sha256:27080039033e61b9
+// @ref default core.validator sha256:6f7553131b5c6ff6
 // Terminal renderer for check diagnostics, compact context views, inspect (with optional code/dep/caller blocks), and trees.
 
 use std::collections::{BTreeSet, HashMap};

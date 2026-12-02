@@ -2,8 +2,8 @@
 // @hash sha256:53f51c681a862ad9
 // @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.brownfield sha256:4e5b07c8e9446a1f
-// @ref default core.index sha256:0962b45d68fe0215
-// @ref default core.model sha256:2582de1523e27248
+// @ref default core.index sha256:a936927b482a964d
+// @ref default core.model sha256:27080039033e61b9
 // @ref default render.text sha256:ea0d3334f7e58b98
 // Maps `git diff` hunks and untracked files onto Meta-lang Scopes, reverse downstream callers, and untracked implementation candidates.
 

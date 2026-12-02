@@ -1,13 +1,13 @@
 // @scope.file core.index
-// @hash sha256:0962b45d68fe0215
+// @hash sha256:a936927b482a964d
 // @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.brownfield sha256:4e5b07c8e9446a1f
-// @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.model sha256:2582de1523e27248
+// @ref default core.config sha256:a4a15e135f20636d
+// @ref default core.model sha256:27080039033e61b9
 // @ref default core.scanner sha256:5771b2461bf166f8
 // @ref default core.hash sha256:322bf7ce71f6c7d3
-// @ref default core.external sha256:5337921a5c4aff6a
-// @ref default adapter.dispatch sha256:daa9fbd7b4fdfea2
+// @ref default core.external sha256:863d3ff5df01ea56
+// @ref default adapter.dispatch sha256:5030523d41cd065f
 // Pruned filesystem walker, full scanned-file registry, Scope/Reference graph builder, and `.mela/cache.json` serializer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -25,8 +25,8 @@ use crate::config::{CACHE_FILE, MELA_DIR, MelaConfig};
 use crate::external::ExternalDepsIndex;
 use crate::hash::compute_scope_hash_with_lines;
 use crate::model::{
-    AstSymbol, DetectedCall, Diagnostic, DiagnosticCode, GraphEdge, Reference, RelationKind, Scope,
-    Severity, hashes_match,
+    AstSymbol, DetectedCall, Diagnostic, DiagnosticCode, FileImport, GraphEdge, Reference,
+    RelationKind, Scope, Severity, hashes_match,
 };
 use crate::scanner::{LineSlice, scan_file_with_lines, split_lines_with_offsets};
 use crate::{ANNOTATION_SPEC_VERSION, CLI_VERSION, DATA_SPEC_VERSION};
@@ -56,6 +56,9 @@ pub struct ProjectIndex {
     /// Root-relative file -> declared package/namespace (Go `package` clause).
     #[serde(default)]
     pub file_namespaces: BTreeMap<String, String>,
+    /// Root-relative file -> extracted module/package import declarations.
+    #[serde(default)]
+    pub file_imports: BTreeMap<String, Vec<FileImport>>,
 }
 
 enum PerFileOutcome {
@@ -70,6 +73,7 @@ struct IndexedFileData {
     ignored_lines: Vec<usize>,
     ignored_spans: Vec<(usize, usize)>,
     namespace: Option<String>,
+    imports: Vec<FileImport>,
     scopes: Vec<Scope>,
     references: Vec<Reference>,
     symbols: Vec<AstSymbol>,
@@ -134,7 +138,7 @@ impl ProjectIndex {
             *scanned_by_ext.entry(ext).or_insert(0) += 1;
         }
 
-        let external_deps = ExternalDepsIndex::scan_root(root);
+        let external_deps = ExternalDepsIndex::scan_root_with_files(root, &files);
 
         let mut idx = ProjectIndex {
             root: root.to_path_buf(),
@@ -153,6 +157,7 @@ impl ProjectIndex {
             scanned_by_ext,
             focus_files,
             file_namespaces: BTreeMap::new(),
+            file_imports: BTreeMap::new(),
         };
 
         let outcomes: Vec<Option<Result<PerFileOutcome>>> = if files.len() <= 4 {
@@ -233,6 +238,7 @@ impl ProjectIndex {
                         ignored_lines,
                         ignored_spans,
                         namespace,
+                        imports,
                         scopes,
                         references,
                         symbols,
@@ -247,6 +253,9 @@ impl ProjectIndex {
                     for (ig_start, ig_end) in ignored_spans {
                         idx.ignored_symbol_spans
                             .push((rel_path.clone(), ig_start, ig_end));
+                    }
+                    if !imports.is_empty() {
+                        idx.file_imports.insert(rel_path.clone(), imports);
                     }
                     if let Some(ns) = namespace {
                         idx.file_namespaces.insert(rel_path, ns);
@@ -678,6 +687,7 @@ fn process_single_file(
         if analysis.symbols.is_empty()
             && analysis.diagnostics.is_empty()
             && analysis.namespace.is_none()
+            && analysis.imports.is_empty()
         {
             return Ok(Some(PerFileOutcome::PlainFile(rel_path)));
         }
@@ -686,6 +696,7 @@ fn process_single_file(
             ignored_lines: Vec::new(),
             ignored_spans: Vec::new(),
             namespace: analysis.namespace,
+            imports: analysis.imports,
             scopes: Vec::new(),
             references: Vec::new(),
             symbols: analysis.symbols,
@@ -782,6 +793,7 @@ fn process_single_file(
         ignored_lines: scan.ignored_lines,
         ignored_spans,
         namespace: analysis.namespace,
+        imports: analysis.imports,
         scopes: scan.scopes,
         references: scan.references,
         symbols: analysis.symbols,

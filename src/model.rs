@@ -1,5 +1,5 @@
 // @scope.file core.model
-// @hash sha256:2582de1523e27248
+// @hash sha256:27080039033e61b9
 // @implements spec.architecture sha256:d279535e138ccd5f
 // Shared domain types (`Scope`, `Reference`, `GraphEdge`, `Diagnostic`, `Span`).
 
@@ -137,6 +137,21 @@ pub struct DetectedCall {
     pub file: String,
     pub line: usize,
     pub enclosing_scope: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileImport {
+    /// Raw module/package specifier (e.g. `./foo`, `@xmpp/xml`, `@fluux/sdk`, `std::time`, `crate::auth`).
+    pub source: String,
+    /// Local identifier bindings introduced by this import (aliases when renamed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<String>,
+    /// True for wildcard/namespace/dynamic imports (`import *`, `export *`, `use foo::*`, `import(...)`).
+    #[serde(default)]
+    pub is_wildcard: bool,
+    /// True for project-relative imports (`./`, `../`, `@/`, `~/`, Rust `crate::`/`super::`/`self::`, Python `.foo`).
+    #[serde(default)]
+    pub is_relative: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
