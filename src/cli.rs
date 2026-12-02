@@ -1,5 +1,5 @@
 // @scope.file cli.dispatch
-// @hash sha256:2ffab5a1b86e23d7
+// @hash sha256:4c55f96db2dc181c
 // @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.brownfield sha256:4e5b07c8e9446a1f
 // @ref default core.config sha256:a16cd841c0aa6f06
@@ -13,7 +13,8 @@
 // @ref default render.text sha256:ea0d3334f7e58b98
 // @ref default core.strip sha256:5f40fa5a0c0fadc7
 // @ref default core.impact sha256:53f51c681a862ad9
-// CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`/`show`, `impact`, `context`, `graph`, `prompt`, `strip`).
+// @ref default core.mcp sha256:2a51f04efb5fc3ee
+// CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`/`show`, `impact`, `context`, `graph`, `prompt`, `strip`, `mcp`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -34,6 +35,7 @@ use crate::graph::{
 use crate::hash::rewrite_scope_hashes_in_source_with_prefix;
 use crate::impact::{build_impact_report, collect_git_diff_changes, format_impact_styled};
 use crate::index::{ProjectIndex, to_rel_slash_path};
+use crate::mcp::{format_mcp_config, run_mcp_stdio};
 use crate::model::{BoundaryStyle, DiagnosticCode, RelationKind, Scope, Severity};
 use crate::prompt::{
     BOOTSTRAP_FILE, load_or_render_prompt, prompt_path, render_bootstrap_prompt, render_prompt,
@@ -381,6 +383,13 @@ pub enum Commands {
         /// Output format (`text` or `json`)
         #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
         format: BasicFormat,
+    },
+
+    /// Run built-in MCP (Model Context Protocol) stdio server or print client registration JSON
+    Mcp {
+        /// Print ready-to-paste `mcpServers` JSON snippet for AI clients instead of starting the server
+        #[arg(long)]
+        print_config: bool,
     },
 }
 
@@ -870,6 +879,19 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                     outln!("{}", serde_json::to_string_pretty(&summary)?);
                 }
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Mcp { print_config } => {
+            if print_config {
+                let explicit = match cli.root {
+                    Some(p) => Some(resolve_root(Some(p), &cwd)?),
+                    None => None,
+                };
+                outln!("{}", format_mcp_config(bin_name, explicit.as_deref()));
+                return Ok(ExitCode::SUCCESS);
+            }
+            let root = resolve_root(cli.root, &cwd)?;
+            run_mcp_stdio(root, force_zero, bin_name)?;
             Ok(ExitCode::SUCCESS)
         }
     }

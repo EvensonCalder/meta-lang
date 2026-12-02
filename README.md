@@ -82,6 +82,7 @@ Existing repositories onboard **progressively toward 100% implementation coverag
 | `mela check [--strict]` | Verify all Scope hashes, `@ref` links, AST calls, and external package versions |
 | `mela graph [-i \| -e full] [-o ARCH.md]` | Render topology with `file:start-end` spans (plus `-i`/`-e` `Intent` expansion, Mermaid, DOT, JSON, or Atlas) |
 | `mela prompt [--bootstrap]` | Print the active AI collaboration workflow or progressive full-coverage onboarding prompt |
+| `mela mcp [--print-config]` | Run built-in stdio MCP server (`mela_*` tools & `mela://*` resources) or print `mcpServers` client config |
 | `mela strip -o <dir>` | Export a clean copy of the project with all Meta-lang tags stripped while preserving ordinary comments |
 
 ---

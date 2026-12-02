@@ -13,12 +13,12 @@ All version declarations live inside `.mela/config.toml` under `[versions]` (and
 [versions]
 annotation_spec = "0.1"
 data_spec = "0.1"
-cli = "0.2.1"
+cli = "0.2.2"
 ```
 
 | Axis | Field / Source | Current Series | Compatibility & Upgrade Semantics |
 |---|---|---|---|
-| **Software Version** | `mela --version` / `versions.cli` | `0.2.x` (`0.2.1`) | Tracks CLI binary releases (performance, UX, new Tree-sitter grammars, bugfixes). Upgrading `mela` does **not** invalidate existing comments or `.mela/` files. |
+| **Software Version** | `mela --version` / `versions.cli` | `0.2.x` (`0.2.2`) | Tracks CLI binary releases (performance, UX, new Tree-sitter grammars, bugfixes). Upgrading `mela` does **not** invalidate existing comments or `.mela/` files. |
 | **Annotation Spec** | `versions.annotation_spec` | `0.1` | Pins directive syntax and `Normalize(ScopeContent)` hash rules ([`ANNOTATION_SPEC.md`](ANNOTATION_SPEC.md)). Guarantees deterministic `ScopeHash` values across CLI updates. |
 | **Workspace Data Spec** | `versions.data_spec` | `0.1` | Pins `.mela/config.toml`, `.mela/cache.json`, and `--format json` schemas. Missing `[versions]` tables default to `0.1` for backward compatibility; unsupported major/minor versions raise `UNSUPPORTED_SPEC_VERSION`. |
 
@@ -42,7 +42,7 @@ cli = "0.2.1"
 
 | Section | Key Fields | Default | Description |
 |---|---|---|---|
-| `[versions]` | `annotation_spec`, `data_spec`, `cli` | `"0.1"`, `"0.1"`, `"0.2.1"` | Decoupled specification and initializing CLI versions |
+| `[versions]` | `annotation_spec`, `data_spec`, `cli` | `"0.1"`, `"0.1"`, `"0.2.2"` | Decoupled specification and initializing CLI versions |
 | `[project]` | `name`, `include`, `exclude` | repo dir name | Glob filters with directory walk-time pruning |
 | `[language]` | `mode` (`"auto"` \| `"zero"`), `adapters` | `"auto"` | Enables Tree-sitter AST adapters or pure comment `zero` mode |
 | `[scope]` | `require_fn_scope` (`"none"` \| `"public"` \| `"all"`), `hierarchy_by_id`, `nested_boundary` | `"none"`, `true`, `"exclusive"` | Function coverage policy, dot-ID hierarchy inference, and child stubbing |

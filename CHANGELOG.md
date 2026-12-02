@@ -2,6 +2,17 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [0.2.2] - 2026-12-02
+
+### Added
+- **Built-in MCP (Model Context Protocol) stdio server (`mela mcp` / `melao mcp`)**:
+  - Dual CLI + MCP support in the same single binary with zero extra daemons or runtime dependencies.
+  - Speaks MCP JSON-RPC 2.0 over stdio (supporting both newline-delimited JSON and `Content-Length` framing) with `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, and `resources/read`.
+  - Exposes 9 native MCP tools (`mela_status`, `mela_context`, `mela_inspect`, `mela_search`, `mela_impact`, `mela_check`, `mela_hash`, `mela_graph`, `mela_prompt`) with per-call `root` override and 4 MCP resources (`mela://prompt`, `mela://bootstrap`, `mela://context`, `mela://status`).
+  - `mela mcp --print-config` prints a ready-to-paste `mcpServers` JSON registration snippet for Antigravity, Claude Code, Codex, Cursor, and Windsurf.
+
+---
+
 ## [0.2.1] - 2026-12-02
 
 ### Added

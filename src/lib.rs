@@ -1,5 +1,5 @@
 // @scope.file core.lib
-// @hash sha256:4db994a16bc87c8a
+// @hash sha256:00efe6f06bdbb145
 // @implements spec.architecture sha256:d279535e138ccd5f
 // Crate root and decoupled software, annotation-spec, and `.mela` data-spec version constants.
 
@@ -11,6 +11,7 @@ pub mod graph;
 pub mod hash;
 pub mod impact;
 pub mod index;
+pub mod mcp;
 pub mod model;
 pub mod prompt;
 pub mod render;
