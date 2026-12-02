@@ -2,6 +2,10 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [0.1.6] - 2026-12-02
+
+- Reframe `mela prompt` and `mela prompt --bootstrap` (EN & ZH) and `DESIGN.md` (`spec.brownfield`) around **progressive rollout toward comprehensive implementation coverage** instead of permanent partial adoption, guiding AI agents to use `mela` as the default exploration/governance loop and steadily onboard remaining untracked implementation modules.
+
 ## [0.1.5] - 2026-12-01
 
 - Make scope discovery deterministic and avoid quadratic path matching during index construction.

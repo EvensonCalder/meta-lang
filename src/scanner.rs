@@ -1,7 +1,7 @@
 // @scope.file core.scanner
 // @hash sha256:5771b2461bf166f8
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @implements spec.brownfield sha256:44849078acd64d96
+// @implements spec.brownfield sha256:b5e3c80c093ce6c4
 // @ref default adapter.zero sha256:c0e38750a69a090d
 // Universal comment-directive scanner with literal/fence masking and custom tag prefixes.
 

@@ -1,7 +1,7 @@
 // @scope.file core.strip
 // @hash sha256:5f40fa5a0c0fadc7
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @implements spec.brownfield sha256:44849078acd64d96
+// @implements spec.brownfield sha256:b5e3c80c093ce6c4
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.index sha256:cb298b1ca14bc77d
 // @ref default core.scanner sha256:5771b2461bf166f8

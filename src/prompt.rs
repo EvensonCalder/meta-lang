@@ -1,6 +1,6 @@
 // @scope.file core.prompt
-// @hash sha256:a81ba480416820f8
-// @implements spec.brownfield sha256:44849078acd64d96
+// @hash sha256:ad10cdb1912c16b7
+// @implements spec.brownfield sha256:b5e3c80c093ce6c4
 // Renders localized (`en`/`zh`) workflow prompts (`mela prompt` and `--bootstrap`).
 
 use std::fs;
@@ -109,13 +109,14 @@ This project uses `{bin}` to maintain structured design intent (`Intent`) and de
 
 ## 1. Division of Responsibilities
 
-1. **Scope**: Declare a `Scope` with meaningful `Intent` on key modules, types, functions, implementation regions, and high-level specs.
+1. **Scope**: Declare a `Scope` with meaningful `Intent` across all implementation modules, types, functions, key regions, and high-level specs.
    - {scope_mode_note}
+   - **Aim for comprehensive implementation coverage**: whenever you author new implementation code or modify/investigate an untracked implementation module, add `{pfx}scope` + `Intent` + `{pfx}ref` annotations so coverage steadily converges to 100% of production code.
    - **Scope Hashes are computed automatically via `{bin} hash --write`**. Never compute SHA-256 hashes manually.
 2. **Reference**: Declare `{pfx}ref` whenever calling or depending on another `Scope` or tracked external package (and `{pfx}implements` when realizing a higher-level spec/design scope).
    - **Reference Hashes MUST be explicitly written and updated by you (the AI)**. `{bin}` never silently overwrites Reference Hashes.
    - Before writing or updating a Reference Hash, confirm you understand the target's contract and any upstream changes. If the target is already in your context window, update the Reference directly without re-reading files.
-   - Partial adoption is supported: paths in `.melaignore` (or `[project] exclude`) and items marked `{pfx}scope.ignore` / `{pfx}scope.ignore-file` are intentionally untracked.
+   - Exclude only non-implementation artifacts (generated files, vendor directories, build outputs, test fixtures) via `.melaignore` / `[project] exclude`, or rare explicit `{pfx}scope.ignore` / `{pfx}scope.ignore-file` exemptions—never treat untracked production code as permanently out of scope.
 
 ## 2. Annotation Syntax
 
@@ -192,40 +193,40 @@ fn render_bootstrap_en(cfg: &MelaConfig, bin_name: &str) -> String {
     };
 
     format!(
-        r#"# Meta-lang Bootstrap & Incremental Onboarding Guide ({project_name})
+        r#"# Meta-lang Bootstrap & Progressive Full-Coverage Guide ({project_name})
 
-Use this guide when introducing `{bin}` into an **existing (brownfield) repository** or expanding `{bin}` coverage incrementally—without needing to annotate every file at once.
+Use this guide when initializing `{bin}` in an **existing (brownfield) repository** and systematically expanding coverage until **every production implementation module and symbol is governed by `{bin}`**.
 
-## Core Principle: Selective, Leaf-First Adoption
+## Core Principle: Progressive Rollout Toward Full Implementation Coverage
 
-**Do NOT blindly annotate every trivial helper, test, migration, or generated file.** Partial adoption is a first-class workflow in `{bin}`: unannotated legacy modules coexist cleanly alongside governed Scopes.
+**The goal is complete `{bin}` coverage across all implementation code—not leaving most of the codebase permanently untracked.** Roll out annotations **progressively** (layer by layer, module by module, or alongside feature/bugfix work) so each pass stays clean, accurate, and verifiable without stalling delivery. Reserve `.melaignore`, `[project] exclude`, and `{pfx}scope.ignore*` strictly for non-implementation artifacts (generated code, vendor/third-party trees, build outputs, snapshots/fixtures), not for skipping real implementation files.
 
-## Step-by-Step Migration Workflow
+## Step-by-Step Progressive Onboarding Workflow
 
-### Step 1: Initialize & Define Ignore Boundaries
-1. If `.mela/` is not initialized yet, initialize with ignore patterns in one command, e.g.:
-   `{bin} init --ignore tests/ --ignore docs/ --ignore vendor/`
-2. Run `{bin} status --untracked` to view scanned files and candidate public symbols across the repository.
-3. Refine `.melaignore` (gitignore syntax) if additional legacy/generated directories exist, or use `# {pfx}scope.ignore-file` / `# {pfx}scope.ignore` for single-file or single-function exemptions. Keep `[scope] require_fn_scope = "none"` during incremental adoption.
+### Step 1: Initialize & Exclude Non-Implementation Noise
+1. If `.mela/` is not initialized yet, initialize with ignore patterns for non-implementation directories in one command, e.g.:
+   `{bin} init --ignore vendor/ --ignore dist/ --ignore generated/`
+2. Run `{bin} status --untracked` to inventory all unannotated implementation files and public symbols across the repository—this is your progressive coverage backlog.
+3. Put only generated files, vendor directories, build artifacts, and fixtures in `.melaignore` (gitignore syntax) or `[project] exclude`. Keep `[scope] require_fn_scope = "none"` while onboarding progressively, then tighten to `"public"` once your implementation backlog is cleared.
 
 ### Step 2: Anchor High-Level Architecture First (Top-Down)
 1. Read the core entry points and domain modules to understand the *actual* architecture, invariants, and boundaries.
-2. Create or annotate a concise `DESIGN.md` (using `<!-- {pfx}scope.begin spec.<area> kind=spec --> ... <!-- {pfx}scope.end -->`) or module-level `{pfx}scope.file` headers capturing key architectural contracts and invariants.
+2. Create or annotate a concise `DESIGN.md` (using `<!-- {pfx}scope.begin spec.<area> kind=spec --> ... <!-- {pfx}scope.end -->`) capturing the system's domain contracts and invariants.
 3. Run `{bin} hash --write` so high-level Spec hashes are generated immediately.
 
-### Step 3: Batch Annotations with Zero Hash Churn
-Because **adding a new `{pfx}ref` line changes a Scope's `ScopeHash`, whereas replacing `pending` with `sha256:...` on an existing `{pfx}ref` line NEVER changes the caller's `ScopeHash`**, follow either of these zero-churn patterns:
-1. **Single-Pass `pending` Batching (Fastest for Multi-File / Cyclic Code)**:
-   - Write all `{pfx}scope`, `{pfx}hash pending`, `{pfx}implements spec.<area> <spec_hash>`, `Intent`, and every cross-scope `{pfx}ref [default] <target> pending` line up front across your target files.
+### Step 3: Onboard Implementation Modules Progressively with Zero Hash Churn
+Work through the `{bin} status --untracked` backlog **module by module** (and whenever you modify or investigate any untracked implementation file, annotate it in the same pass). Because **adding a new `{pfx}ref` line changes a Scope's `ScopeHash`, whereas replacing `pending` with `sha256:...` on an existing `{pfx}ref` line NEVER changes the caller's `ScopeHash`**, follow either zero-churn pattern:
+1. **Single-Pass `pending` Batching (Fastest for Multi-File / Cyclic Subsystems)**:
+   - Write all `{pfx}scope` / `{pfx}scope.file`, `{pfx}hash pending`, `{pfx}implements spec.<area> <spec_hash>`, `Intent`, and every cross-scope `{pfx}ref [default] <target> pending` line up front across the current batch of implementation files.
    - Place `{pfx}scope` blocks **above** any existing JSDoc (`/** ... */`), `rustdoc` (`///`), or Go doc comments (leave a blank line before Go doc comments so `gofmt` never rewrites them; `{bin}` binds across blank lines and doc comments automatically).
    - Run `{bin} hash --write` once: every Scope immediately gets its **final** `ScopeHash`, and `{bin}` prints every `pending` reference with its exact `line N:` and `target is now sha256:...` hash so you can fill them in one pass without re-hashing.
-2. **Leaf-First Order**:
-   - Alternatively, annotate leaf/utility Scopes (including all of *their* outgoing `{pfx}ref` lines) -> run `{bin} hash --write` -> annotate upper callers with those final hashes -> run `{bin} hash --write`.
+2. **Leaf-First Rollout**:
+   - Alternatively, annotate leaf/utility implementation Scopes first (including all of *their* outgoing `{pfx}ref` lines) -> run `{bin} hash --write` -> annotate upper callers with those final hashes -> run `{bin} hash --write`, repeating batch by batch until `{bin} status --untracked` reaches zero remaining implementation modules.
 
-### Step 4: Verify & Handoff
-1. Run `{bin} check --strict` and resolve any missing/mismatched hashes (heuristic `UnreferencedCall` hints remain non-blocking warnings unless configured otherwise; add `{pfx}ref` for true cross-scope dependencies or `{pfx}ref.ignore <sym_or_scope> : <reason>` for intentional exemptions—if you add a `{pfx}ref` line, run `{bin} hash --write` once more and update any reported caller `{pfx}ref`).
-2. Run `{bin} context --depth 2` and `{bin} graph -i` to review the resulting architecture graph for clarity and accuracy.
-3. Once initial onboarding is complete, follow `.mela/prompt.md` (`{bin} prompt`) for ongoing development.
+### Step 4: Verify, Audit Coverage & Make `{bin}` Your Default Agent Loop
+1. Run `{bin} check --strict` and resolve any missing/mismatched hashes (add `{pfx}ref` for every true cross-scope dependency; use `{pfx}ref.ignore <sym_or_scope> : <reason>` only for verified non-dependencies).
+2. Run `{bin} status --untracked`, `{bin} context --depth 2`, and `{bin} graph -i` after each rollout pass to track remaining implementation coverage and verify architectural clarity.
+3. Use `{bin}` actively on every subsequent task—start exploration with `{bin} context`, `{bin} graph -i`, `{bin} search`, and `{bin} inspect` before broad `grep`/full-file reads, and follow `.mela/prompt.md` (`{bin} prompt`) to keep every new or touched implementation covered.
 "#,
         project_name = cfg.project.name,
         bin = bin_name,
@@ -300,19 +301,20 @@ fn render_prompt_zh(cfg: &MelaConfig, bin_name: &str) -> String {
 
 ## 1. 核心职责划分
 
-1. **Scope（管辖域）**：对高层规范、核心模块、类型和函数建立 Scope 并编写高信息密度 Intent（语言：`{lang}`）。{required_sections}{max_lines}
+1. **Scope（管辖域）**：目标是为所有生产实现模块、类型、函数与高层规范建立 Scope 并编写高信息密度 Intent（语言：`{lang}`）。{required_sections}{max_lines}
+   - **持续推进全面覆盖**：新增实现代码或修改/排查尚未纳管的实现模块时，应顺手补齐 `{pfx}scope`、`Intent` 与 `{pfx}ref`，使实现代码逐步收敛到全面覆盖。
    - **Scope Hash 由 `{bin} hash --write` 自动计算与回写**，切勿手算。
 2. **Reference（引用）**：调用其他 Scope 或外部依赖时声明 `{pfx}ref`（实现高层 Spec 时声明 `{pfx}implements`）。
    - **Reference Hash 必须由 AI 显式填写与更新**（工具绝不静默覆盖）。
    - 支持单行说明 `{pfx}ref <target> <hash> : <调用理由>`、简写 `{pfx}ref default <target> <hash>`，且可将 `{pfx}ref` 集中写在函数 `{pfx}scope` 头部注释中以保持函数体整洁。
    - **关键防抖规则**：新增/删除 `{pfx}ref` 行（或修改 `: <理由>`）会改变本 Scope 的 `ScopeHash`，但**仅替换已有 `{pfx}ref` / `{pfx}implements` 行上的 Hash 值（如 `pending` -> `sha256:...`）绝不改变调用方自身的 `ScopeHash`**。若目标已有文档注释（JSDoc / `///` / Go doc），请将 `{pfx}scope` 块置于原文档注释**上方**（Go 中间空一行以兼容 `gofmt`）。
-   - `.melaignore` 中排除的路径、`{pfx}scope.ignore` / `{pfx}scope.ignore-file` 豁免项及 `{pfx}ref.ignore <符号或Scope> [: <理由>]` 细粒度忽略项按预期跳过（`UnreferencedCall` 默认保持非阻塞 Warning，避免误报污染架构图）。
+   - `.melaignore` 与 `{pfx}scope.ignore*` 仅用于排除生成代码、第三方依赖、构建产物等非实现噪音，切勿将真实业务逻辑长期留在未纳管状态；`{pfx}ref.ignore <符号或Scope> [: <理由>]` 仅用于确认非真实依赖的细粒度豁免。
 {focus}{extra}
-## 2. 标准 CLI 工作流
+## 2. 标准 CLI 工作流（优先使用 `{bin}`）
 
-1. 理解架构与精确定位：`{bin} graph -i`（拓扑 + `file:start-end` + 意图摘要）、`{bin} context`、`{bin} search "foo|bar"`（支持正则、`camelCase`<->`snake_case` 自动互匹及文件级 Scope 内部符号精确行区间）、`{bin} context <scope> --reverse`
-2. 先验证代码再同步 Hash：完成编辑（含新增的 `{pfx}ref` 与 `Intent`）后，**先执行格式化、编译与单测**使代码定型，再运行一次 `{bin} hash --write`（若输出提示本 Scope 存在缺漏 `Intent` 或 `UnreferencedCall`，先补齐并再次 `hash --write`；随后根据输出的 `line N:` 原文一次性更新下游过期 `{pfx}ref` Hash，切勿在更新下游 `{pfx}ref` 前串联执行 `hash --write && check --strict`）
-3. 最终规范校验：`{bin} check`
+1. **优先用 `{bin}` 探索与定位**：在广撒网 `grep` 或整文件通读之前，先运行 `{bin} graph -i`（拓扑 + `file:start-end` + 意图摘要）、`{bin} context`、`{bin} search "foo|bar"`（支持正则、`camelCase`<->`snake_case` 自动互匹及文件级 Scope 内部符号精确行区间）、`{bin} inspect <scope>` 与 `{bin} context <scope> --reverse` 精确定位目标代码及影响面。
+2. **先验证代码再同步 Hash**：完成实现与注释（含为触及的未纳管实现补齐 `{pfx}scope` / `{pfx}ref` / `Intent`）后，**先执行格式化、编译与单测**使代码定型，再运行一次 `{bin} hash --write`（若输出提示本 Scope 存在缺漏 `Intent` 或 `UnreferencedCall`，先补齐并再次 `hash --write`；随后根据输出的 `line N:` 原文一次性更新下游过期 `{pfx}ref` Hash，切勿在更新下游 `{pfx}ref` 前串联执行 `hash --write && check --strict`）。
+3. **最终校验与覆盖度巡检**：运行 `{bin} check --strict`，并用 `{bin} status --untracked` 持续推进剩余未纳管实现模块的补齐。
 "#,
         project_name = cfg.project.name,
         bin = bin_name,
@@ -334,23 +336,28 @@ fn render_bootstrap_zh(cfg: &MelaConfig, bin_name: &str) -> String {
     };
 
     format!(
-        r#"# Meta-lang 存量项目接入与渐进式初始化指南（{project_name}）
+        r#"# Meta-lang 存量项目初始化与逐步全面覆盖指南（{project_name}）
 
-本指南用于将**已有（未使用 `{bin}` 的）项目**渐进式接入 `{bin}`，无需一次性覆盖全部源码。
+本指南用于将**已有项目**接入 `{bin}`，并**按模块逐步推进，最终实现全部生产实现代码的全面 `{bin}` 注释覆盖**。
 
-## 渐进式初始化四步法
+## 核心原则：逐步推进，目标是全面覆盖
 
-1. **识别结构与划分忽略边界**：
-   - 运行 `{bin} status --untracked` 查看项目文件与未标注符号分布。
-   - 将测试、生成代码、第三方/历史遗留目录写入 `.melaignore` 或 `.mela/config.toml` 的 `exclude` / `include`；单文件或单函数可用 `{pfx}scope.ignore-file` / `{pfx}scope.ignore` 豁免。
-   - 保持 `require_fn_scope = "none"`，使未接入模块与已纳管模块和平共存。
+**不要把“分步初始化”理解成“大部分实现可以一直不写注释”。** 正确做法是按分层或业务模块**分批逐步补齐**（并在每次修改或排查未纳管模块时顺手纳管），直到所有实现代码都被 `{bin}` 清晰纳管。`.melaignore`、`exclude` 与 `{pfx}scope.ignore*` 仅用于排除生成代码、第三方依赖、构建产物与测试夹具等非实现噪音。
+
+## 逐步全面覆盖四步法
+
+1. **初始化并清理非实现噪音**：
+   - 运行 `{bin} status --untracked` 盘点所有尚未标注的实现文件与公开符号，作为逐步覆盖清单。
+   - 仅将生成代码、第三方依赖、构建产物、快照夹具写入 `.melaignore` 或 `.mela/config.toml` 的 `exclude`。初期可先保持 `require_fn_scope = "none"` 分批推进，待存量实现补齐后再收紧为 `"public"`。
 2. **先建立高层设计锚点（Top-Down）**：
-   - 提炼核心架构契约写入 `DESIGN.md`（`<!-- {pfx}scope.begin spec.xxx kind=spec -->`）并执行 `{bin} hash --write`。
-3. **一次性 `pending` 批量标注（零级联返工）**：
-   - 由于替换已有 `{pfx}ref` 行上的 `pending` -> `sha256:...` **不会**改变调用方 `ScopeHash`，可一次性为目标模块写齐 `{pfx}scope`、`{pfx}hash pending`、`{pfx}implements`、全部出边 `{pfx}ref [default] <target> pending` 与 `Intent`（置于原 JSDoc / Go doc 上方，Go 中留空行以保持 `gofmt` 兼容）；
-   - 执行一次 `{bin} hash --write` 即可生成全部最终 `ScopeHash`，并根据输出的 `line N:` 提示一步填齐所有 `{pfx}ref` Hash（或按底层叶节点 -> 上层调用方顺序分两步完成）。
-4. **校验与审视架构图**：
-   - 运行 `{bin} check --strict` 直至零错误，并用 `{bin} context --depth 2` 与 `{bin} graph -i` 审视整体架构清晰度。
+   - 提炼各核心子系统的架构契约写入 `DESIGN.md`（`<!-- {pfx}scope.begin spec.xxx kind=spec -->`）并执行 `{bin} hash --write`。
+3. **分批 `pending` 批量标注实现代码（零级联返工）**：
+   - 按子系统或叶节点 -> 上层调用方分批消化 `{bin} status --untracked` 清单（且日常开发触及任何未纳管实现时一并补齐）。
+   - 由于替换已有 `{pfx}ref` 行上的 `pending` -> `sha256:...` **不会**改变调用方 `ScopeHash`，可一次性为当前批次实现写齐 `{pfx}scope` / `{pfx}scope.file`、`{pfx}hash pending`、`{pfx}implements`、全部出边 `{pfx}ref [default] <target> pending` 与 `Intent`（置于原 JSDoc / `///` / Go doc 上方，Go 中留空行以保持 `gofmt` 兼容）；
+   - 执行一次 `{bin} hash --write` 生成全部最终 `ScopeHash`，再根据输出的 `line N:` 提示一步填齐所有 `{pfx}ref` Hash。
+4. **严格校验并让 Agent 充分使用 `{bin}`**：
+   - 每完成一批次，运行 `{bin} check --strict` 直至零错误，并用 `{bin} status --untracked`、`{bin} context --depth 2` 与 `{bin} graph -i` 检查剩余覆盖缺口与架构图清晰度。
+   - 后续协作统一遵循 `.mela/prompt.md`（`{bin} prompt`）：所有调研与重构优先使用 `{bin} context` / `graph -i` / `search` / `inspect`，并持续保持实现代码全面纳管。
 "#,
         project_name = cfg.project.name,
         bin = bin_name,

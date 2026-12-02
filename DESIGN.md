@@ -21,12 +21,12 @@ Meta-lang separates deterministic structural verification (`mela` / `melao`) fro
 <!-- @scope.end spec.hash_protocol -->
 
 <!-- @scope.begin spec.brownfield kind=spec -->
-<!-- @hash sha256:44849078acd64d96 -->
-## 3. Selective Brownfield Adoption (`spec.brownfield`)
+<!-- @hash sha256:b5e3c80c093ce6c4 -->
+## 3. Progressive Full-Coverage Brownfield Adoption (`spec.brownfield`)
 
-Existing repositories adopt Meta-lang incrementally without annotating every file or helper upfront:
+Existing repositories adopt Meta-lang progressively layer by layer toward comprehensive coverage of all implementation code:
 
-- Directory & glob exclusions via `.mela/config.toml`, `mela init --ignore`, and `.melaignore` (with filesystem walk-time pruning for 35k+ file monorepos).
-- File- and symbol-level opt-outs via `@scope.ignore-file` and `@scope.ignore`, plus customizable `tag_prefix`.
-- Leaf-first candidate discovery via `mela status --untracked` and guided onboarding via `mela prompt --bootstrap`.
+- Exclude only non-implementation noise (generated files, vendor trees, build outputs, snapshots) via `.mela/config.toml`, `mela init --ignore`, and `.melaignore` (with filesystem walk-time pruning for 35k+ file monorepos), plus explicit `@scope.ignore-file` / `@scope.ignore` exemptions where truly warranted.
+- Continuously close untracked implementation gaps via `mela status --untracked` (leaf-first and module-by-module) and guided onboarding via `mela prompt --bootstrap`.
+- Make `mela` the primary navigation, impact-analysis, and verification loop for AI agents (`mela context`, `mela graph -i`, `mela search`, `mela inspect`, `mela hash --write`, `mela check --strict`).
 <!-- @scope.end spec.brownfield -->

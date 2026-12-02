@@ -1,13 +1,13 @@
 // @scope.file cli.dispatch
 // @hash sha256:1fd9b9d30a135052
 // @implements spec.architecture sha256:3a03da38dcefa943
-// @implements spec.brownfield sha256:44849078acd64d96
+// @implements spec.brownfield sha256:b5e3c80c093ce6c4
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.index sha256:cb298b1ca14bc77d
 // @ref default core.hash sha256:322bf7ce71f6c7d3
 // @ref default core.validator sha256:812e707b8dffd5a6
 // @ref default core.graph sha256:b3b02ac019c403cb
-// @ref default core.prompt sha256:a81ba480416820f8
+// @ref default core.prompt sha256:ad10cdb1912c16b7
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // @ref default render.mermaid sha256:667afb4c4ec4e6ae
 // @ref default render.text sha256:b93b4ae7342b9c97
