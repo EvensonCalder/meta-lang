@@ -1,6 +1,6 @@
 // @scope.file core.config
 // @hash sha256:a16cd841c0aa6f06
-// @implements spec.brownfield sha256:b5e3c80c093ce6c4
+// @implements spec.brownfield sha256:4e5b07c8e9446a1f
 // `.mela/config.toml` schema, decoupled `[versions]` metadata, and ancestor root discovery.
 
 use std::fs;

@@ -69,17 +69,19 @@ mela init --ignore tests/ --ignore docs/                  # Creates `.mela/` & `
 mela prompt --bootstrap                                   # Prints incremental onboarding guide for AI agents
 ```
 
-Existing repositories do **not** need to be annotated all at once. Directories listed in `.melaignore` and items marked `@scope.ignore-file` or `@scope.ignore` coexist cleanly alongside governed modules, allowing teams to onboard core architecture leaf-first as code evolves.
+Existing repositories onboard **progressively toward 100% implementation coverage** (leaf-first, module by module). Prefer whole-repo scanning paired with `.melaignore` (excluding generated/vendor/build noise rather than maintaining narrow manual `[project] include` allowlists) so newly authored files automatically enter coverage tracking.
 
 | Command | Purpose |
 |---|---|
 | `mela status [--untracked]` | View sync health, decoupled spec versions, and untracked public symbol candidates |
 | `mela context [<scope>] [--reverse]` | Query a token-budgeted architecture overview or trace upstream callers & specs |
-| `mela search "<pattern>"` | Locate Scopes and AST symbols by regex / `\|` alternation with exact `file:start-end` spans |
+| `mela inspect <scope...> [--code] [--with-deps] [--with-callers]` | Inspect Scope contracts, `@implements`, dependencies, and optionally line-numbered source code (alias: `show` / `explain`) |
+| `mela search "<pattern>" [--text [-C N]]` | Locate Scopes/AST symbols, or full-text search all scanned files (`--text` / `-t`) with enclosing Scope, Intent, and caller/callee relations |
+| `mela impact [--base <ref>] [--staged] [--code]` | Map `git diff` hunks and untracked files onto touched Scopes, transitive downstream callers, and untracked implementation edits |
 | `mela hash --write` | Refresh modified Scope `@hash` lines in-place and surface affected downstream callers |
 | `mela check [--strict]` | Verify all Scope hashes, `@ref` links, AST calls, and external package versions |
 | `mela graph [-i \| -e full] [-o ARCH.md]` | Render topology with `file:start-end` spans (plus `-i`/`-e` `Intent` expansion, Mermaid, DOT, JSON, or Atlas) |
-| `mela prompt [--bootstrap]` | Print the active AI collaboration workflow or brownfield migration prompt |
+| `mela prompt [--bootstrap]` | Print the active AI collaboration workflow or progressive full-coverage onboarding prompt |
 | `mela strip -o <dir>` | Export a clean copy of the project with all Meta-lang tags stripped while preserving ordinary comments |
 
 ---
@@ -102,7 +104,7 @@ Methodology, fitted per-model throughput parameters, unfiltered aggregate and pe
 
 ## Versioning & Documentation
 
-To keep source comments minimal and hash values stable across tool upgrades, Meta-lang decouples its core **Annotation Specification** (`0.1`) and **Workspace Data Specification** (`0.1`) from companion **CLI releases** (`v0.1.x`), declaring versions exclusively inside `.mela/config.toml`.
+To keep source comments minimal and hash values stable across tool upgrades, Meta-lang decouples its core **Annotation Specification** (`0.1`) and **Workspace Data Specification** (`0.1`) from companion **CLI releases** (`v0.2.x`), declaring versions exclusively inside `.mela/config.toml`.
 
 - **Architecture & Self-Hosting**: [`DESIGN.md`](DESIGN.md) (this repository governs itself—try running `mela context` or `mela check --strict` at the repo root)
 - **Normative Specifications**: [`docs/ANNOTATION_SPEC.md`](docs/ANNOTATION_SPEC.md) · [`docs/DATA_SPEC.md`](docs/DATA_SPEC.md) · [`docs/SPEC.md`](docs/SPEC.md)

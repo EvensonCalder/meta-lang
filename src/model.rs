@@ -1,6 +1,6 @@
 // @scope.file core.model
 // @hash sha256:2582de1523e27248
-// @implements spec.architecture sha256:3a03da38dcefa943
+// @implements spec.architecture sha256:d279535e138ccd5f
 // Shared domain types (`Scope`, `Reference`, `GraphEdge`, `Diagnostic`, `Span`).
 
 use serde::{Deserialize, Serialize};

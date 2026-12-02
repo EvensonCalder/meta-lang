@@ -1,10 +1,10 @@
 // @scope.file core.graph
-// @hash sha256:b3b02ac019c403cb
-// @implements spec.architecture sha256:3a03da38dcefa943
+// @hash sha256:bf8d16d10e4b87e9
+// @implements spec.architecture sha256:d279535e138ccd5f
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:cb298b1ca14bc77d
+// @ref default core.index sha256:0962b45d68fe0215
 // @ref default core.model sha256:2582de1523e27248
-// Tarjan SCC cycle detector, bidirectional navigator, and token-budgeted context builder.
+// Tarjan SCC cycle detector, bidirectional navigator, token-budgeted context builder, and optional inspect code/dep/caller snippet loader.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -74,6 +74,35 @@ pub struct GraphData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeSnippet {
+    pub file: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub total_lines: usize,
+    pub truncated: bool,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelatedCodeSnippet {
+    pub id: String,
+    pub relation: String,
+    pub location: String,
+    pub intent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeSnippet>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InspectCodeOptions {
+    pub include_code: bool,
+    pub with_deps: bool,
+    pub with_callers: bool,
+    /// Max lines per scope source snippet (`0` = unlimited).
+    pub max_lines: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectView {
     pub root: String,
     pub scope: Scope,
@@ -82,6 +111,12 @@ pub struct InspectView {
     pub outgoing_dependencies: Vec<GraphEdge>,
     pub incoming_references: Vec<GraphEdge>,
     pub scc_cycle_peers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeSnippet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dep_details: Vec<RelatedCodeSnippet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caller_details: Vec<RelatedCodeSnippet>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,7 +309,192 @@ pub fn build_inspect_view(index: &ProjectIndex, scope_id: &str) -> Option<Inspec
         outgoing_dependencies,
         incoming_references,
         scc_cycle_peers,
+        code: None,
+        dep_details: Vec::new(),
+        caller_details: Vec::new(),
     })
+}
+
+fn read_code_slice_cached(
+    root: &std::path::Path,
+    file: &str,
+    start_line: usize,
+    end_line: usize,
+    max_lines: usize,
+    file_cache: &mut BTreeMap<String, Option<Vec<String>>>,
+) -> Option<CodeSnippet> {
+    let all_lines = file_cache
+        .entry(file.to_string())
+        .or_insert_with(|| {
+            std::fs::read_to_string(root.join(file))
+                .ok()
+                .map(|raw| raw.lines().map(str::to_string).collect())
+        })
+        .as_ref()?;
+    if all_lines.is_empty() || start_line == 0 || start_line > all_lines.len() {
+        return None;
+    }
+    let clamped_end = end_line.max(start_line).min(all_lines.len());
+    let total_lines = clamped_end - start_line + 1;
+    let take_lines = if max_lines == 0 {
+        total_lines
+    } else {
+        total_lines.min(max_lines)
+    };
+    let truncated = take_lines < total_lines;
+    let mut lines = Vec::with_capacity(take_lines);
+    for (idx, text) in all_lines
+        .iter()
+        .enumerate()
+        .skip(start_line - 1)
+        .take(take_lines)
+    {
+        lines.push(format!("{:>4} | {text}", idx + 1));
+    }
+    Some(CodeSnippet {
+        file: file.to_string(),
+        start_line,
+        end_line: start_line + take_lines - 1,
+        total_lines,
+        truncated,
+        lines,
+    })
+}
+
+fn parse_location_file_line(loc: &str) -> Option<(&str, usize)> {
+    let (file, line_str) = loc.rsplit_once(':')?;
+    let line_part = line_str.split('-').next()?;
+    let line = line_part.parse::<usize>().ok()?;
+    Some((file, line))
+}
+
+/// Optionally enrich an `InspectView` with line-numbered source code, dependency summaries/snippets,
+/// and caller reference-site context so agents can fetch code + contracts in one turn when needed.
+pub fn attach_inspect_code(
+    root: &std::path::Path,
+    index: &ProjectIndex,
+    view: &mut InspectView,
+    opts: InspectCodeOptions,
+) {
+    let mut file_cache: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+    if opts.include_code {
+        view.code = read_code_slice_cached(
+            root,
+            &view.scope.span.file,
+            view.scope.span.start_line,
+            view.scope.span.end_line,
+            opts.max_lines,
+            &mut file_cache,
+        );
+    }
+
+    if opts.with_deps {
+        let mut seen = BTreeSet::new();
+        for dep in &view.outgoing_dependencies {
+            if dep.is_external || !seen.insert(dep.to.clone()) {
+                continue;
+            }
+            if let Some(target) = index.scopes.get(&dep.to) {
+                let dep_code = if opts.include_code {
+                    let cap = if opts.max_lines == 0 {
+                        25
+                    } else {
+                        opts.max_lines.min(25)
+                    };
+                    read_code_slice_cached(
+                        root,
+                        &target.span.file,
+                        target.span.start_line,
+                        target.span.end_line,
+                        cap,
+                        &mut file_cache,
+                    )
+                } else {
+                    None
+                };
+                view.dep_details.push(RelatedCodeSnippet {
+                    id: target.id.clone(),
+                    relation: "calls".to_string(),
+                    location: format!(
+                        "{}:{}-{}",
+                        target.span.file, target.span.start_line, target.span.end_line
+                    ),
+                    intent: target.intent.clone(),
+                    code: dep_code,
+                });
+            }
+        }
+        for imp in &view.scope.implements {
+            if !seen.insert(imp.target.clone()) {
+                continue;
+            }
+            if let Some(target) = index.scopes.get(&imp.target) {
+                let imp_code = if opts.include_code {
+                    let cap = if opts.max_lines == 0 {
+                        25
+                    } else {
+                        opts.max_lines.min(25)
+                    };
+                    read_code_slice_cached(
+                        root,
+                        &target.span.file,
+                        target.span.start_line,
+                        target.span.end_line,
+                        cap,
+                        &mut file_cache,
+                    )
+                } else {
+                    None
+                };
+                view.dep_details.push(RelatedCodeSnippet {
+                    id: target.id.clone(),
+                    relation: "implements".to_string(),
+                    location: format!(
+                        "{}:{}-{}",
+                        target.span.file, target.span.start_line, target.span.end_line
+                    ),
+                    intent: target.intent.clone(),
+                    code: imp_code,
+                });
+            }
+        }
+    }
+
+    if opts.with_callers {
+        let mut seen = BTreeSet::new();
+        for inc in &view.incoming_references {
+            let key = format!("{}@{}", inc.from, inc.location);
+            if !seen.insert(key) {
+                continue;
+            }
+            let rel = match inc.kind {
+                RelationKind::Implements => "implements",
+                RelationKind::Depends => "calls",
+                RelationKind::Contains => "contains",
+            };
+            let caller_intent = index
+                .scopes
+                .get(&inc.from)
+                .map(|s| s.intent.clone())
+                .unwrap_or_default();
+            let caller_code = if opts.include_code {
+                parse_location_file_line(&inc.location).and_then(|(file, ln)| {
+                    let lo = ln.saturating_sub(2).max(1);
+                    let hi = ln + 3;
+                    read_code_slice_cached(root, file, lo, hi, 8, &mut file_cache)
+                })
+            } else {
+                None
+            };
+            view.caller_details.push(RelatedCodeSnippet {
+                id: inc.from.clone(),
+                relation: rel.to_string(),
+                location: inc.location.clone(),
+                intent: caller_intent,
+                code: caller_code,
+            });
+        }
+    }
 }
 
 pub fn build_graph_data(

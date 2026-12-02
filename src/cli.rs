@@ -1,18 +1,19 @@
 // @scope.file cli.dispatch
-// @hash sha256:1fd9b9d30a135052
-// @implements spec.architecture sha256:3a03da38dcefa943
-// @implements spec.brownfield sha256:b5e3c80c093ce6c4
+// @hash sha256:95690c93faa18e5d
+// @implements spec.architecture sha256:d279535e138ccd5f
+// @implements spec.brownfield sha256:4e5b07c8e9446a1f
 // @ref default core.config sha256:a16cd841c0aa6f06
-// @ref default core.index sha256:cb298b1ca14bc77d
+// @ref default core.index sha256:0962b45d68fe0215
 // @ref default core.hash sha256:322bf7ce71f6c7d3
 // @ref default core.validator sha256:812e707b8dffd5a6
-// @ref default core.graph sha256:b3b02ac019c403cb
-// @ref default core.prompt sha256:ad10cdb1912c16b7
+// @ref default core.graph sha256:bf8d16d10e4b87e9
+// @ref default core.prompt sha256:0366a43e7516d6c0
 // @ref default render.dispatch sha256:7b979e602e73e21f
 // @ref default render.mermaid sha256:667afb4c4ec4e6ae
-// @ref default render.text sha256:b93b4ae7342b9c97
+// @ref default render.text sha256:ea0d3334f7e58b98
 // @ref default core.strip sha256:5f40fa5a0c0fadc7
-// CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`, `context`, `graph`, `prompt`, `strip`).
+// @ref default core.impact sha256:53f51c681a862ad9
+// CLI argument parser and command handlers (`init`, `status`, `check`, `hash`, `search`, `inspect`/`show`, `impact`, `context`, `graph`, `prompt`, `strip`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -27,9 +28,11 @@ use serde::Serialize;
 
 use crate::config::{AdapterMode, CONFIG_FILE, MELA_DIR, MelaConfig, PROMPT_FILE, RequireFnScope};
 use crate::graph::{
-    GraphExpand, NavDirection, build_context_view, build_graph_data, build_inspect_view,
+    GraphExpand, InspectCodeOptions, NavDirection, attach_inspect_code, build_context_view,
+    build_graph_data, build_inspect_view,
 };
 use crate::hash::rewrite_scope_hashes_in_source_with_prefix;
+use crate::impact::{build_impact_report, collect_git_diff_changes, format_impact_styled};
 use crate::index::{ProjectIndex, to_rel_slash_path};
 use crate::model::{BoundaryStyle, DiagnosticCode, RelationKind, Scope, Severity};
 use crate::prompt::{
@@ -195,7 +198,7 @@ pub enum Commands {
         format: BasicFormat,
     },
 
-    /// Search Scopes by keyword across Scope IDs, file paths, symbol names, and Intent text
+    /// Search Scopes by keyword across Scope IDs, file paths, symbol names, Intent text, or optional full-text body (`--text`)
     #[command(visible_alias = "find")]
     Search {
         /// Case-insensitive search term(s); supports `|` OR-alternation (e.g. `"foo|bar|baz"`)
@@ -206,17 +209,64 @@ pub enum Commands {
         #[arg(long)]
         any: bool,
 
+        /// Full-text search across all scanned file contents (including untracked files) with enclosing Scope, Intent, `@implements`, `used by`, and `calls` annotations
+        #[arg(short = 't', long)]
+        text: bool,
+
+        /// Surrounding context lines to print around each `--text` match
+        #[arg(short = 'C', long, default_value_t = 0)]
+        context_lines: usize,
+
+        /// Maximum number of `--text` hits to display (`0` = unlimited)
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+
         /// Output format
         #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
         format: BasicFormat,
     },
 
-    /// Inspect detailed metadata, Intent, hierarchy, and references of one or more Scopes
-    #[command(visible_alias = "explain")]
+    /// Inspect detailed metadata, Intent, hierarchy, references, and optional source code (`--code`) of one or more Scopes
+    #[command(visible_aliases = ["explain", "show"])]
     Inspect {
         /// Scope identity (or multiple Scope identities) to inspect
         #[arg(required = true, num_args = 1..)]
         scopes: Vec<String>,
+
+        /// Include line-numbered source code of each inspected Scope
+        #[arg(long)]
+        code: bool,
+
+        /// Include direct dependency/spec Intent summaries (and opening code when combined with `--code`)
+        #[arg(long)]
+        with_deps: bool,
+
+        /// Include direct caller details (and reference-site context when combined with `--code`)
+        #[arg(long)]
+        with_callers: bool,
+
+        /// Maximum source lines per Scope when `--code` is enabled (`0` = unlimited)
+        #[arg(long, default_value_t = 200)]
+        max_lines: usize,
+
+        /// Output format
+        #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
+        format: BasicFormat,
+    },
+
+    /// Analyze `git diff` changes to list touched Scopes, downstream impacted callers, and untracked changes
+    Impact {
+        /// Compare against a specific git ref/commit instead of `HEAD`
+        #[arg(long, value_name = "REF", conflicts_with = "staged")]
+        base: Option<String>,
+
+        /// Analyze only staged (`git diff --cached`) changes
+        #[arg(long)]
+        staged: bool,
+
+        /// Include changed source code snippets around modified lines
+        #[arg(long)]
+        code: bool,
 
         /// Output format
         #[arg(long, value_enum, default_value_t = BasicFormat::Text)]
@@ -490,21 +540,57 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
             )?;
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Search { terms, any, format } => {
+        Commands::Search {
+            terms,
+            any,
+            text,
+            context_lines,
+            limit,
+            format,
+        } => {
             let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
-            cmd_search(&root, &cfg, &terms, any, format, painter)?;
+            if text {
+                cmd_search_text(
+                    &root,
+                    &cfg,
+                    &terms,
+                    any,
+                    context_lines,
+                    limit,
+                    format,
+                    painter,
+                )?;
+            } else {
+                cmd_search(&root, &cfg, &terms, any, format, painter)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Inspect { scopes, format } => {
+        Commands::Inspect {
+            scopes,
+            code,
+            with_deps,
+            with_callers,
+            max_lines,
+            format,
+        } => {
             let root = resolve_root(cli.root, &cwd)?;
             let cfg = MelaConfig::load_from_root(&root, force_zero)?;
             let index = ProjectIndex::build_for_query(&root, &[], &cfg, false)?;
+            let code_opts = InspectCodeOptions {
+                include_code: code,
+                with_deps,
+                with_callers,
+                max_lines,
+            };
             let mut views = Vec::new();
             for s in &scopes {
-                let Some(view) = build_inspect_view(&index, s) else {
+                let Some(mut view) = build_inspect_view(&index, s) else {
                     return Err(scope_not_found(&index, s));
                 };
+                if code || with_deps || with_callers {
+                    attach_inspect_code(&root, &index, &mut view, code_opts);
+                }
                 views.push(view);
             }
             match format {
@@ -523,6 +609,24 @@ fn execute(default_zero_mode: bool, bin_name: &str) -> Result<ExitCode> {
                         outln!("{}", serde_json::to_string_pretty(&views)?);
                     }
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Impact {
+            base,
+            staged,
+            code,
+            format,
+        } => {
+            let root = resolve_root(cli.root, &cwd)?;
+            let cfg = MelaConfig::load_from_root(&root, force_zero)?;
+            let index = ProjectIndex::build(&root, &[], &cfg)?;
+            let (diff_mode, raw_changes) =
+                collect_git_diff_changes(&root, base.as_deref(), staged)?;
+            let report = build_impact_report(&root, &index, diff_mode, &raw_changes, code);
+            match format {
+                BasicFormat::Text => out!("{}", format_impact_styled(&report, painter)),
+                BasicFormat::Json => outln!("{}", serde_json::to_string_pretty(&report)?),
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1368,6 +1472,12 @@ fn cmd_status(
                     report.untracked_public_symbols
                 );
             }
+            if !cfg.project.include.is_empty() {
+                outln!(
+                    "Note:       [project] include restricts scanning to {} explicit entry(ies); prefer whole-repo scanning + `.melaignore` so new implementation files are tracked automatically.",
+                    cfg.project.include.len()
+                );
+            }
         }
     }
 
@@ -2043,6 +2153,294 @@ fn cmd_search(
             }
         }
     }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct TextSearchHit {
+    file: String,
+    line: usize,
+    text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    context: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope_location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope_intent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    implements: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    used_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    calls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    untracked_symbol: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_search_text(
+    root: &Path,
+    cfg: &MelaConfig,
+    terms: &[String],
+    match_any: bool,
+    context_lines: usize,
+    limit: usize,
+    format: BasicFormat,
+    p: Painter,
+) -> Result<()> {
+    let expanded_terms = expand_raw_search_terms(terms);
+    let groups: Vec<QueryGroup> = expanded_terms
+        .iter()
+        .filter_map(|t| QueryGroup::compile(t))
+        .collect();
+    if groups.is_empty() {
+        bail!(
+            "search pattern {:?} is empty (pass a keyword, regex, or `a|b` alternation)",
+            terms.join(" ")
+        );
+    }
+
+    let index = ProjectIndex::build(root, &[], cfg)?;
+
+    let scopes_by_file: BTreeMap<&str, Vec<&Scope>> = {
+        let mut map: BTreeMap<&str, Vec<&Scope>> = BTreeMap::new();
+        for s in index.scopes.values() {
+            map.entry(s.span.file.as_str()).or_default().push(s);
+        }
+        map
+    };
+    let symbols_by_file: BTreeMap<&str, Vec<&crate::model::AstSymbol>> = {
+        let mut map: BTreeMap<&str, Vec<&crate::model::AstSymbol>> = BTreeMap::new();
+        for sym in &index.symbols {
+            map.entry(sym.file.as_str()).or_default().push(sym);
+        }
+        map
+    };
+    let (outgoing_by_scope, incoming_by_scope) = {
+        let mut out_map: BTreeMap<&str, Vec<&crate::model::GraphEdge>> = BTreeMap::new();
+        let mut in_map: BTreeMap<&str, Vec<&crate::model::GraphEdge>> = BTreeMap::new();
+        for e in &index.edges {
+            out_map.entry(e.from.as_str()).or_default().push(e);
+            in_map.entry(e.to.as_str()).or_default().push(e);
+        }
+        (out_map, in_map)
+    };
+
+    let mut hits = Vec::new();
+    let mut total_matches = 0usize;
+
+    for rel_file in &index.scanned_file_paths {
+        let Ok(src) = fs::read_to_string(root.join(rel_file)) else {
+            continue;
+        };
+        // Fast whole-file pre-filter: skip splitting lines and per-line regex checks on non-matching files.
+        let file_could_match = if match_any {
+            groups.iter().any(|g| g.is_match(&src))
+        } else {
+            groups.iter().all(|g| g.is_match(&src))
+        };
+        if !file_could_match {
+            continue;
+        }
+        let lines: Vec<&str> = src.lines().collect();
+        let file_scopes = scopes_by_file
+            .get(rel_file.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let file_syms = symbols_by_file
+            .get(rel_file.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        for (idx0, &raw_line) in lines.iter().enumerate() {
+            let matched = if match_any {
+                groups.iter().any(|g| g.is_match(raw_line))
+            } else {
+                groups.iter().all(|g| g.is_match(raw_line))
+            };
+            if !matched {
+                continue;
+            }
+            total_matches += 1;
+            if limit > 0 && hits.len() >= limit {
+                continue;
+            }
+
+            let ln = idx0 + 1;
+            // Enclosing innermost Scope covering this line
+            let enclosing = file_scopes
+                .iter()
+                .copied()
+                .filter(|s| s.span.start_line <= ln && ln <= s.span.end_line)
+                .min_by_key(|s| s.span.end_line.saturating_sub(s.span.start_line));
+
+            let context = if context_lines > 0 {
+                let lo = ln.saturating_sub(context_lines).max(1);
+                let hi = (ln + context_lines).min(lines.len());
+                (lo..=hi)
+                    .map(|c| {
+                        let marker = if c == ln { ">" } else { " " };
+                        format!("{marker} {c:>4} | {}", lines[c - 1])
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if let Some(scope) = enclosing {
+                let mut seen_callers = BTreeSet::new();
+                let used_by: Vec<String> = incoming_by_scope
+                    .get(scope.id.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|e| {
+                        matches!(e.kind, RelationKind::Depends | RelationKind::Implements)
+                            && seen_callers.insert(e.from.as_str())
+                    })
+                    .map(|e| format!("{} ({})", e.from, e.location))
+                    .collect();
+                let mut seen_callees = BTreeSet::new();
+                let calls: Vec<String> = outgoing_by_scope
+                    .get(scope.id.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|e| {
+                        e.kind == RelationKind::Depends && seen_callees.insert(e.to.as_str())
+                    })
+                    .map(|e| e.to.clone())
+                    .collect();
+                let implements: Vec<String> =
+                    scope.implements.iter().map(|i| i.target.clone()).collect();
+                hits.push(TextSearchHit {
+                    file: rel_file.clone(),
+                    line: ln,
+                    text: truncate_chars(raw_line.trim(), 200),
+                    context,
+                    scope_id: Some(scope.id.clone()),
+                    scope_kind: Some(scope.kind.clone()),
+                    scope_location: Some(format!(
+                        "{}:{}-{}",
+                        scope.span.file, scope.span.start_line, scope.span.end_line
+                    )),
+                    scope_intent: Some(
+                        scope.intent.lines().next().unwrap_or("").trim().to_string(),
+                    ),
+                    implements,
+                    used_by,
+                    calls,
+                    untracked_symbol: None,
+                });
+            } else {
+                let enclosing_sym = file_syms
+                    .iter()
+                    .copied()
+                    .filter(|sym| sym.start_line <= ln && ln <= sym.end_line)
+                    .min_by_key(|sym| sym.end_line.saturating_sub(sym.start_line))
+                    .map(|sym| {
+                        format!(
+                            "[{}] {} (L{}-L{})",
+                            sym.kind, sym.name, sym.start_line, sym.end_line
+                        )
+                    });
+                hits.push(TextSearchHit {
+                    file: rel_file.clone(),
+                    line: ln,
+                    text: truncate_chars(raw_line.trim(), 200),
+                    context,
+                    scope_id: None,
+                    scope_kind: None,
+                    scope_location: None,
+                    scope_intent: None,
+                    implements: Vec::new(),
+                    used_by: Vec::new(),
+                    calls: Vec::new(),
+                    untracked_symbol: enclosing_sym,
+                });
+            }
+        }
+    }
+
+    match format {
+        BasicFormat::Json => {
+            #[derive(Serialize)]
+            struct JsonTextOut {
+                root: String,
+                query: String,
+                total_matches: usize,
+                shown: usize,
+                hits: Vec<TextSearchHit>,
+            }
+            outln!(
+                "{}",
+                serde_json::to_string_pretty(&JsonTextOut {
+                    root: root.display().to_string(),
+                    query: terms.join(" "),
+                    total_matches,
+                    shown: hits.len(),
+                    hits,
+                })?
+            );
+        }
+        BasicFormat::Text => {
+            outln!(
+                "Full-text search for {:?}: {} match(es){}",
+                terms.join(" "),
+                total_matches,
+                if total_matches > hits.len() {
+                    format!(" (showing first {}; pass `--limit 0` for all)", hits.len())
+                } else {
+                    String::new()
+                }
+            );
+            outln!("Root: {}", p.dim(&root.display().to_string()));
+            for h in &hits {
+                outln!("\n{}:{}  {}", p.bold(&h.file), h.line, h.text);
+                if !h.context.is_empty() {
+                    for cl in &h.context {
+                        outln!("    {cl}");
+                    }
+                }
+                if let Some(sid) = &h.scope_id {
+                    let kind = h.scope_kind.as_deref().unwrap_or("scope");
+                    let loc = h.scope_location.as_deref().unwrap_or("");
+                    outln!("  scope: {} ({}) @ {}", p.cyan(sid), kind, p.dim(loc));
+                    if let Some(intent) = h.scope_intent.as_deref()
+                        && !intent.is_empty()
+                    {
+                        outln!("  intent: {intent}");
+                    }
+                    if !h.implements.is_empty() {
+                        outln!("  implements: {}", h.implements.join(", "));
+                    }
+                    if !h.used_by.is_empty() {
+                        outln!("  used by: {}", h.used_by.join(", "));
+                    }
+                    if !h.calls.is_empty() {
+                        outln!("  calls: {}", h.calls.join(", "));
+                    }
+                } else {
+                    let sym_note = h
+                        .untracked_symbol
+                        .as_deref()
+                        .map(|s| format!(" — {s}"))
+                        .unwrap_or_default();
+                    outln!(
+                        "  {}",
+                        p.yellow(&format!(
+                            "[untracked{sym_note}] — candidate for `@scope` onboarding"
+                        ))
+                    );
+                }
+            }
+        }
+    }
+
     Ok(())
 }
 

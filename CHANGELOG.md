@@ -2,6 +2,14 @@
 
 All notable changes to **Meta-lang** (`mela` / `melao`) are documented in this file.
 
+## [0.2.0] - 2026-12-02
+
+### Added
+- **Optional Source Code Output (`mela inspect --code`, alias `mela show`, `--with-deps`, `--with-callers`, `--max-lines`)**: Optionally print line-numbered source code, dependency summaries/opening lines, and caller reference-site context in one turn while keeping the default compact coordinate output unchanged (`text` and `json`).
+- **Optional Relation-Enriched Full-Text Search (`mela search --text` / `-t`, `-C <lines>`, `--limit <N>`)**: Search full contents of all scanned files (including untracked files) and automatically attach enclosing Scope, Intent, `@implements`, `used by`, `calls`, or `[untracked]` onboarding hints (`text` and `json`).
+- **Git Diff Change Impact Analysis (`mela impact [--base <ref>] [--staged] [--code]`)**: Map working-tree, staged, or branch diff hunks (plus new untracked files) directly onto touched Scopes (with stale-hash flags), direct & transitive downstream callers (`d=1..4`), and untracked implementation changes (`text` and `json`).
+- **Whole-Repo Scanning Guidance in `mela status` & Prompts**: Warn in `mela status` when a manual `[project] include` allowlist restricts scanning, and strengthen `mela prompt` / `mela prompt --bootstrap` (EN & ZH) and `DESIGN.md` around mandatory 100% implementation coverage via progressive rollout, whole-repo `.melaignore` hygiene, and Spec vs. Implementation Intent separation.
+
 ## [0.1.6] - 2026-12-02
 
 - Reframe `mela prompt` and `mela prompt --bootstrap` (EN & ZH) and `DESIGN.md` (`spec.brownfield`) around **progressive rollout toward comprehensive implementation coverage** instead of permanent partial adoption, guiding AI agents to use `mela` as the default exploration/governance loop and steadily onboard remaining untracked implementation modules.

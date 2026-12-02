@@ -1,9 +1,9 @@
 // @scope.file render.text
-// @hash sha256:b93b4ae7342b9c97
-// @ref default core.graph sha256:b3b02ac019c403cb
+// @hash sha256:ea0d3334f7e58b98
+// @ref default core.graph sha256:bf8d16d10e4b87e9
 // @ref default core.model sha256:2582de1523e27248
 // @ref default core.validator sha256:812e707b8dffd5a6
-// Terminal renderer for check diagnostics, compact context views, inspect, and trees.
+// Terminal renderer for check diagnostics, compact context views, inspect (with optional code/dep/caller blocks), and trees.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
@@ -231,6 +231,88 @@ pub fn format_inspect_styled(view: &InspectView, p: Painter) -> String {
             );
             if !inc.intent.is_empty() {
                 let _ = writeln!(out, "     reason: {}", inc.intent.replace('\n', " "));
+            }
+        }
+    }
+
+    if let Some(code) = &view.code {
+        let _ = writeln!(
+            out,
+            "\n{} ({}:{}-{}, {} line(s)):",
+            p.bold("Source Code"),
+            code.file,
+            code.start_line,
+            code.end_line,
+            code.total_lines
+        );
+        for line in &code.lines {
+            let _ = writeln!(out, "  {line}");
+        }
+        if code.truncated {
+            let remaining = code.total_lines.saturating_sub(code.lines.len());
+            let _ = writeln!(
+                out,
+                "  {}",
+                p.dim(&format!(
+                    "... ({remaining} more line(s) truncated; pass `--max-lines 0` for full scope)"
+                ))
+            );
+        }
+    }
+
+    if !view.dep_details.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n{} ({}):",
+            p.bold("Dependency Details"),
+            view.dep_details.len()
+        );
+        for dep in &view.dep_details {
+            let _ = writeln!(
+                out,
+                "  -> {} ({}) @ {}",
+                p.cyan(&dep.id),
+                dep.relation,
+                p.dim(&dep.location)
+            );
+            if !dep.intent.trim().is_empty() {
+                let first = dep.intent.lines().next().unwrap_or("").trim();
+                let _ = writeln!(out, "     intent: {first}");
+            }
+            if let Some(code) = &dep.code {
+                for line in &code.lines {
+                    let _ = writeln!(out, "     {line}");
+                }
+                if code.truncated {
+                    let _ = writeln!(out, "     {}", p.dim("... (truncated)"));
+                }
+            }
+        }
+    }
+
+    if !view.caller_details.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n{} ({}):",
+            p.bold("Caller Context"),
+            view.caller_details.len()
+        );
+        for caller in &view.caller_details {
+            let _ = writeln!(
+                out,
+                "  <- {} ({}) @ {}",
+                p.cyan(&caller.id),
+                caller.relation,
+                p.dim(&caller.location)
+            );
+            if !caller.intent.trim().is_empty() {
+                let first = caller.intent.lines().next().unwrap_or("").trim();
+                let _ = writeln!(out, "     intent: {first}");
+            }
+            if let Some(code) = &caller.code {
+                for line in &code.lines {
+                    let _ = writeln!(out, "     {line}");
+                }
             }
         }
     }

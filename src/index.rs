@@ -1,14 +1,14 @@
 // @scope.file core.index
-// @hash sha256:cb298b1ca14bc77d
-// @implements spec.architecture sha256:3a03da38dcefa943
-// @implements spec.brownfield sha256:b5e3c80c093ce6c4
+// @hash sha256:0962b45d68fe0215
+// @implements spec.architecture sha256:d279535e138ccd5f
+// @implements spec.brownfield sha256:4e5b07c8e9446a1f
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.model sha256:2582de1523e27248
 // @ref default core.scanner sha256:5771b2461bf166f8
 // @ref default core.hash sha256:322bf7ce71f6c7d3
 // @ref default core.external sha256:5337921a5c4aff6a
 // @ref default adapter.dispatch sha256:daa9fbd7b4fdfea2
-// Pruned filesystem walker, Scope/Reference graph builder, and `.mela/cache.json` serializer.
+// Pruned filesystem walker, full scanned-file registry, Scope/Reference graph builder, and `.mela/cache.json` serializer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -47,6 +47,8 @@ pub struct ProjectIndex {
     pub external_deps: ExternalDepsIndex,
     pub scanned_files: usize,
     #[serde(default)]
+    pub scanned_file_paths: Vec<String>,
+    #[serde(default)]
     pub scanned_by_ext: BTreeMap<String, usize>,
     /// Root-relative files selected by explicit path filters (`None` = whole project).
     #[serde(default)]
@@ -59,6 +61,7 @@ pub struct ProjectIndex {
 enum PerFileOutcome {
     BinaryRejected(String),
     IgnoredFile(String),
+    PlainFile(String),
     Indexed(Box<IndexedFileData>),
 }
 
@@ -146,6 +149,7 @@ impl ProjectIndex {
             scan_diagnostics: Vec::new(),
             external_deps,
             scanned_files: files.len(),
+            scanned_file_paths: Vec::new(),
             scanned_by_ext,
             focus_files,
             file_namespaces: BTreeMap::new(),
@@ -220,6 +224,9 @@ impl ProjectIndex {
                 PerFileOutcome::IgnoredFile(rel_path) => {
                     idx.ignored_files.push(rel_path);
                 }
+                PerFileOutcome::PlainFile(rel_path) => {
+                    idx.scanned_file_paths.push(rel_path);
+                }
                 PerFileOutcome::Indexed(data) => {
                     let IndexedFileData {
                         rel_path,
@@ -233,6 +240,7 @@ impl ProjectIndex {
                         diagnostics,
                     } = *data;
 
+                    idx.scanned_file_paths.push(rel_path.clone());
                     for ig_line in ignored_lines {
                         idx.ignored_symbol_lines.push((rel_path.clone(), ig_line));
                     }
@@ -649,12 +657,13 @@ fn process_single_file(
         || head_sample.contains("do not edit")
         || head_sample.contains("@generated");
 
+    let rel_path = to_rel_slash_path(root, abs_path);
+
     // Fast-path: unannotated non-generated files cannot declare Scopes, References, or directive diagnostics.
     if !has_tag_prefix && !include_unannotated_symbols && !maybe_generated {
-        return Ok(None);
+        return Ok(Some(PerFileOutcome::PlainFile(rel_path)));
     }
 
-    let rel_path = to_rel_slash_path(root, abs_path);
     let lines = split_lines_with_offsets(&source);
 
     if !has_tag_prefix {
@@ -662,7 +671,7 @@ fn process_single_file(
             return Ok(Some(PerFileOutcome::IgnoredFile(rel_path)));
         }
         if !include_unannotated_symbols {
-            return Ok(None);
+            return Ok(Some(PerFileOutcome::PlainFile(rel_path)));
         }
         let (_literal_ranges, analysis) =
             adapter::parse_file_single_pass(&rel_path, &source, &lines, cfg);
@@ -670,7 +679,7 @@ fn process_single_file(
             && analysis.diagnostics.is_empty()
             && analysis.namespace.is_none()
         {
-            return Ok(None);
+            return Ok(Some(PerFileOutcome::PlainFile(rel_path)));
         }
         return Ok(Some(PerFileOutcome::Indexed(Box::new(IndexedFileData {
             rel_path,

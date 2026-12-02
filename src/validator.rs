@@ -1,11 +1,11 @@
 // @scope.file core.validator
 // @hash sha256:812e707b8dffd5a6
-// @implements spec.architecture sha256:3a03da38dcefa943
+// @implements spec.architecture sha256:d279535e138ccd5f
 // @implements spec.hash_protocol sha256:db6f4877099b9c2b
 // @ref default adapter.dispatch sha256:daa9fbd7b4fdfea2
 // @ref default core.config sha256:a16cd841c0aa6f06
 // @ref default core.external sha256:5337921a5c4aff6a
-// @ref default core.index sha256:cb298b1ca14bc77d
+// @ref default core.index sha256:0962b45d68fe0215
 // @ref default core.model sha256:2582de1523e27248
 // Validates spec compatibility, Scope/Reference hashes, AST calls, and stale `@ref` snippets.
 

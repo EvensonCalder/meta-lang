@@ -1,6 +1,6 @@
 // @scope.file adapter.zero
 // @hash sha256:c0e38750a69a090d
-// @implements spec.architecture sha256:3a03da38dcefa943
+// @implements spec.architecture sha256:d279535e138ccd5f
 // @ref default core.scanner sha256:5771b2461bf166f8
 // Language-agnostic `melao` fallback block resolver without Tree-sitter grammars.
 
